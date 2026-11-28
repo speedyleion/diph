@@ -23,8 +23,8 @@ use itertools::{
 use crate::comment::{Comment, CommentRange};
 use crate::cursor::Cursor;
 use crate::keymap::{
-    Action, InsertAt, Keymap, OpenLineAt, Operator, Target, comment_keymap, insert_keymap,
-    normal_keymap, operator_keymap, pressed_key,
+    Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, comment_keymap,
+    insert_keymap, normal_keymap, operator_keymap, pressed_key,
 };
 use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
@@ -32,6 +32,9 @@ use crate::palette::{
 use crate::review::ReviewComment;
 use crate::selection::{Selection, SelectionKind, SelectionRange};
 use crate::view_rows::{Gap, ViewRow, ViewRows};
+use crate::word::{
+    a_word_object, find_word_backward, find_word_delete_end, find_word_end, inner_word_object,
+};
 
 /// Width of the cursor in insert mode, a bar before its column.
 const CURSOR_BAR_WIDTH: f32 = 2.0;
@@ -575,7 +578,7 @@ impl TextView {
             Action::GoToMarkLine(letter) => self.go_to_mark(letter, true),
             Action::EnterOperator(operator) => {
                 if self.selection.is_some() {
-                    self.apply_operator(operator, Target::Selection, 1);
+                    self.apply_operator(operator, Target::Selection, None);
                 } else {
                     self.mode = Mode::OperatorPending {
                         operator,
@@ -585,12 +588,12 @@ impl TextView {
             }
             Action::OperatorTarget(target) => {
                 if let Some(operator) = pending {
-                    self.apply_operator(operator, target, raw_count.unwrap_or(1));
+                    self.apply_operator(operator, target, raw_count);
                 }
             }
             Action::OperatorKey(op) => {
                 if pending == Some(op) {
-                    self.apply_operator(op, Target::Line, raw_count.unwrap_or(1));
+                    self.apply_operator(op, Target::Line, raw_count);
                 }
             }
             Action::CancelOperator => {}
@@ -598,8 +601,136 @@ impl TextView {
         None
     }
 
-    fn apply_operator(&mut self, operator: Operator, target: Target, count: usize) {
-        let _ = (operator, target, count);
+    fn apply_operator(&mut self, operator: Operator, target: Target, count: Option<usize>) {
+        match operator {
+            Operator::Delete => self.delete_target(target, count),
+        }
+    }
+
+    fn delete_target(&mut self, target: Target, raw_count: Option<usize>) {
+        let Some((side, pos)) = self.cursor_position() else {
+            return;
+        };
+        let count = raw_count.unwrap_or(1);
+        match target {
+            Target::Line => {
+                self.delete_lines(side, pos.line..pos.line.saturating_add(count), pos.column);
+            }
+            Target::Selection => self.delete_selection(),
+            Target::TextObject(object) => {
+                let buffer = &self.diff.buffers()[side];
+                let range = match object {
+                    TextObject::InnerWord => inner_word_object(buffer, pos, count),
+                    TextObject::AWord => a_word_object(buffer, pos, count),
+                };
+                if let Some(range) = range {
+                    self.delete_range(side, range.clone(), range.start);
+                }
+            }
+            Target::Motion(motion) => self.delete_motion(side, pos, motion, raw_count),
+        }
+    }
+
+    /// Deletes the text between `pos` and where `motion` moves from it, as
+    /// the motion's kind takes it. An exclusive motion ending at the start
+    /// of a later line ends at the end of the line before instead, and
+    /// takes whole lines when it starts at or before its line's first
+    /// non-whitespace character.
+    fn delete_motion(
+        &mut self,
+        side: usize,
+        pos: Position,
+        motion: Motion,
+        raw_count: Option<usize>,
+    ) {
+        let buffer = &self.diff.buffers()[side];
+        let Some((dest, kind)) = motion_destination(buffer, pos, motion, raw_count) else {
+            return;
+        };
+        let (start, end) = (pos.min(dest), pos.max(dest));
+        let (end, kind) = match kind {
+            MotionKind::Exclusive if end.column == 0 && end.line > start.line => {
+                let end_of_line_before = Position {
+                    line: end.line - 1,
+                    column: usize::MAX,
+                };
+                let line_start = first_non_whitespace_column(buffer, start.line);
+                let kind = match start.column <= line_start {
+                    true => MotionKind::Linewise,
+                    false => MotionKind::Exclusive,
+                };
+                (end_of_line_before, kind)
+            }
+            _ => (end, kind),
+        };
+        match kind {
+            MotionKind::Linewise => self.delete_lines(side, start.line..end.line + 1, pos.column),
+            MotionKind::Inclusive => {
+                let end = Position {
+                    column: end.column.saturating_add(1),
+                    ..end
+                };
+                self.delete_range(side, start..end, start);
+            }
+            MotionKind::Exclusive => self.delete_range(side, start..end, start),
+        }
+    }
+
+    /// Deletes `lines` of the buffer of `side` and moves the cursor to
+    /// `column` on the line that follows them, or on the line before them
+    /// when they reach the last line.
+    fn delete_lines(&mut self, side: usize, lines: Range<usize>, column: usize) {
+        let line_count = self.diff.buffers()[side].lines().len();
+        let start = match (lines.end >= line_count, lines.start.checked_sub(1)) {
+            (true, Some(line_before)) => Position {
+                line: line_before,
+                column: usize::MAX,
+            },
+            _ => Position {
+                line: lines.start,
+                column: 0,
+            },
+        };
+        let end = Position {
+            line: lines.end,
+            column: 0,
+        };
+        let cursor_after = Position {
+            line: lines.start,
+            column,
+        };
+        self.delete_range(side, start..end, cursor_after);
+    }
+
+    fn delete_range(&mut self, side: usize, range: Range<Position>, cursor_after: Position) {
+        self.selection = None;
+        self.edit(side, |b| b.delete(range));
+        self.move_cursor(|c, b| c.set(b, cursor_after));
+    }
+
+    fn delete_selection(&mut self) {
+        let Some(selection) = self.selection.take() else {
+            return;
+        };
+        let Some((side, active)) = self.cursor_position() else {
+            return;
+        };
+        if side != selection.side {
+            return;
+        }
+        let range = selection.range(active);
+        match selection.kind {
+            SelectionKind::Line => {
+                self.delete_lines(side, range.start.line..range.end.line + 1, active.column);
+            }
+            SelectionKind::Character => {
+                let end = Position {
+                    column: range.end.column.saturating_add(1),
+                    ..range.end
+                };
+                self.delete_range(side, range.start..end, range.start);
+            }
+        }
     }
 
     /// Copies the lines of the change at the cursor, as
@@ -1885,6 +2016,91 @@ fn selected_bytes(
         .nth(end_column)
         .map_or(text.len(), |(byte, _)| byte);
     Some(start..end)
+}
+
+/// How an operator takes the text between the cursor and where a motion
+/// moves it.
+#[derive(Clone, Copy)]
+enum MotionKind {
+    /// Up to the destination, leaving out its character.
+    Exclusive,
+    /// Up to and including the destination's character.
+    Inclusive,
+    /// The whole lines from the cursor's line to the destination's.
+    Linewise,
+}
+
+/// Where `motion` moves from `pos` in `buffer` when an operator takes it,
+/// moving `raw_count` times or to the line it numbers, and how the operator
+/// takes the text up to there. None when the motion can't move.
+fn motion_destination(
+    buffer: &Buffer,
+    pos: Position,
+    motion: Motion,
+    raw_count: Option<usize>,
+) -> Option<(Position, MotionKind)> {
+    let count = raw_count.unwrap_or(1);
+    let last_line = buffer.lines().len().saturating_sub(1);
+    let at = |line, column| Position { line, column };
+    let destination = match motion {
+        Motion::CharLeft => (
+            at(pos.line, pos.column.saturating_sub(count)),
+            MotionKind::Exclusive,
+        ),
+        Motion::CharRight => (
+            at(pos.line, pos.column.saturating_add(count)),
+            MotionKind::Exclusive,
+        ),
+        Motion::LineDown if pos.line < last_line => (
+            at(pos.line.saturating_add(count).min(last_line), 0),
+            MotionKind::Linewise,
+        ),
+        Motion::LineUp if pos.line > 0 => {
+            (at(pos.line.saturating_sub(count), 0), MotionKind::Linewise)
+        }
+        Motion::LineDown | Motion::LineUp => return None,
+        Motion::FirstLine => {
+            let line = raw_count.map_or(0, |n| n.saturating_sub(1));
+            (at(line.min(last_line), 0), MotionKind::Linewise)
+        }
+        Motion::LastLine => {
+            let line = raw_count.map_or(last_line, |n| n.saturating_sub(1));
+            (at(line.min(last_line), 0), MotionKind::Linewise)
+        }
+        Motion::FirstColumn => (at(pos.line, 0), MotionKind::Exclusive),
+        Motion::LineStart => (
+            at(pos.line, first_non_whitespace_column(buffer, pos.line)),
+            MotionKind::Exclusive,
+        ),
+        Motion::LineEnd => {
+            let line = pos
+                .line
+                .saturating_add(count.saturating_sub(1))
+                .min(last_line);
+            let line_len = buffer.lines().get(line).map_or(0, |l| l.chars().count());
+            (at(line, line_len.saturating_sub(1)), MotionKind::Inclusive)
+        }
+        Motion::WordForward => (
+            find_word_delete_end(buffer, pos, count),
+            MotionKind::Exclusive,
+        ),
+        Motion::WordBackward => (
+            find_word_backward(buffer, pos, count),
+            MotionKind::Exclusive,
+        ),
+        Motion::WordEnd => (find_word_end(buffer, pos, count), MotionKind::Inclusive),
+    };
+    Some(destination)
+}
+
+/// The column of the first non-whitespace character on `line` of `buffer`,
+/// or 0 when it has none.
+fn first_non_whitespace_column(buffer: &Buffer, line: usize) -> usize {
+    buffer
+        .lines()
+        .get(line)
+        .and_then(|l| l.chars().position(|c| !c.is_whitespace()))
+        .unwrap_or(0)
 }
 
 fn selected_text(buffer: &Buffer, kind: SelectionKind, range: SelectionRange) -> Option<String> {
@@ -3775,6 +3991,82 @@ mod tests {
         assert_eq!(
             harness.state().cursor_position(),
             Some((1, Position { line: 1, column: 0 }))
+        );
+    }
+
+    #[yare::parameterized(
+        dd_keeps_cursor_column = { "one\ntwo\nthree\n", "l l d d", "two\nthree\n", Position { line: 0, column: 2 } },
+        dd_clamps_column_to_shorter_line = { "three\nab\n", "$ d d", "ab\n", Position { line: 0, column: 1 } },
+        dd_on_last_line_moves_cursor_up = { "one\ntwo\n", "j l d d", "one\n", Position { line: 0, column: 1 } },
+        dd_on_only_line_leaves_empty_line = { "only\n", "d d", "\n", Position { line: 0, column: 0 } },
+        counted_dd_before_operator = { "one\ntwo\nthree\nfour\n", "3 d d", "four\n", Position { line: 0, column: 0 } },
+        counted_dd_after_operator = { "one\ntwo\nthree\nfour\n", "d 2 d", "three\nfour\n", Position { line: 0, column: 0 } },
+        composed_counts_on_dd = { "1\n2\n3\n4\n5\n6\n7\n", "2 d 3 d", "7\n", Position { line: 0, column: 0 } },
+        dj_deletes_current_and_next_line = { "one\ntwo\nthree\n", "d j", "three\n", Position { line: 0, column: 0 } },
+        dk_deletes_current_and_previous_line = { "one\ntwo\nthree\n", "j d k", "three\n", Position { line: 0, column: 0 } },
+        dj_on_last_line_deletes_nothing = { "one\ntwo\n", "j d j", "one\ntwo\n", Position { line: 1, column: 0 } },
+        dk_on_first_line_deletes_nothing = { "one\ntwo\n", "d k", "one\ntwo\n", Position { line: 0, column: 0 } },
+        counted_dj_past_end_deletes_to_last_line = { "one\ntwo\nthree\n", "j d 5 j", "one\n", Position { line: 0, column: 0 } },
+        d_gg_deletes_to_top = { "one\ntwo\nthree\n", "j d g g", "three\n", Position { line: 0, column: 0 } },
+        d_shift_g_deletes_to_bottom = { "one\ntwo\nthree\n", "j d G", "one\n", Position { line: 0, column: 0 } },
+        d_counted_shift_g_deletes_to_line = { "1\n2\n3\n4\n", "d 2 G", "3\n4\n", Position { line: 0, column: 0 } },
+        d_dollar_from_middle = { "hello world\n", "l l d $", "he\n", Position { line: 0, column: 1 } },
+        d_dollar_from_start = { "hello\n", "d $", "\n", Position { line: 0, column: 0 } },
+        d_dollar_on_empty_line = { "\nnext\n", "d $", "\nnext\n", Position { line: 0, column: 0 } },
+        d_zero_deletes_to_start = { "hello\n", "l l l d 0", "lo\n", Position { line: 0, column: 0 } },
+        d_caret_deletes_to_first_non_whitespace = { "  hello\n", "$ d ^", "  o\n", Position { line: 0, column: 2 } },
+        d_h_deletes_previous_char = { "hello\n", "l l d h", "hllo\n", Position { line: 0, column: 1 } },
+        d_l_deletes_current_char = { "hello\n", "l d l", "hllo\n", Position { line: 0, column: 1 } },
+        dw_on_empty_line_deletes_it = { "one\n\ntwo\n", "j d w", "one\ntwo\n", Position { line: 1, column: 0 } },
+        db_from_line_start_deletes_previous_line = { "one\ntwo\n", "j d b", "two\n", Position { line: 0, column: 0 } },
+        dw_mid_line = { "one two three\n", "d w", "two three\n", Position { line: 0, column: 0 } },
+        dw_at_line_end_keeps_newline = { "one two\nthree\n", "w d w", "one \nthree\n", Position { line: 0, column: 3 } },
+        d2w_with_count_after_operator = { "one two three\n", "d 2 w", "three\n", Position { line: 0, column: 0 } },
+        composed_counts_on_dw = { "a b c d e f g\n", "2 d 3 w", "g\n", Position { line: 0, column: 0 } },
+        db_deletes_previous_word = { "one two\n", "w d b", "two\n", Position { line: 0, column: 0 } },
+        de_deletes_to_word_end = { "one two\n", "d e", " two\n", Position { line: 0, column: 0 } },
+        diw_in_middle_of_word = { "one two three\n", "w l d i w", "one  three\n", Position { line: 0, column: 4 } },
+        diw_on_whitespace = { "one   two\n", "e l d i w", "onetwo\n", Position { line: 0, column: 3 } },
+        diw_on_empty_line = { "\nnext\n", "d i w", "\nnext\n", Position { line: 0, column: 0 } },
+        daw_with_trailing_whitespace = { "one two three\n", "l d a w", "two three\n", Position { line: 0, column: 0 } },
+        daw_at_line_end_takes_leading_whitespace = { "one two\n", "w l d a w", "one\n", Position { line: 0, column: 2 } },
+        d2aw_continues_onto_next_line = { "one two\nthree four\n", "w d 2 a w", "one four\n", Position { line: 0, column: 4 } },
+        d2aw_skips_blank_lines_to_next_word = { "one two\n\nthree four\n", "w d 2 a w", "one four\n", Position { line: 0, column: 3 } },
+        d2aw_with_count = { "one two three\n", "d 2 a w", "three\n", Position { line: 0, column: 0 } },
+        diw_multibyte = { "café naïve\n", "l d i w", " naïve\n", Position { line: 0, column: 0 } },
+        visual_char_selection_delete = { "hello world\n", "l v l l d", "ho world\n", Position { line: 0, column: 1 } },
+        visual_line_selection_delete = { "one\ntwo\nthree\n", "V j d", "three\n", Position { line: 0, column: 0 } },
+    )]
+    fn delete_operator_updates_buffer_and_cursor(
+        initial: &str,
+        keys: &str,
+        expected_text: &str,
+        expected_cursor: Position,
+    ) {
+        let diff = SideBySide::new([Buffer::new(initial), Buffer::new(initial)]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, keys);
+        assert_eq!(harness.state().mode, Mode::Normal);
+        assert_eq!(harness.state().diff.buffers()[1].text(), expected_text);
+        assert_eq!(
+            harness.state().cursor_position(),
+            Some((1, expected_cursor))
+        );
+    }
+
+    #[test]
+    fn dd_on_left_side_edits_left_buffer_and_shifts_marks() {
+        let text = "one\ntwo\nthree\n";
+        let diff = SideBySide::new([Buffer::new(text), Buffer::new(text)]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, "C-w h j j m a g g d d");
+        assert_eq!(harness.state().diff.buffers()[0].text(), "two\nthree\n");
+        assert_eq!(harness.state().diff.buffers()[1].text(), text);
+        assert_eq!(
+            harness.state().marks[0].get(&'a').copied(),
+            Some(Position { line: 1, column: 0 })
         );
     }
 }
