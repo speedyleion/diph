@@ -109,6 +109,10 @@ pub(crate) enum Action {
     OperatorKey(Operator),
     /// Cancels operator-pending mode.
     CancelOperator,
+    /// Undoes the last change to the cursor's side.
+    Undo,
+    /// Redoes the last undone change to the cursor's side.
+    Redo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,6 +246,8 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![shift(Key::O)], Action::OpenLine(OpenLineAt::Above)),
             (vec![key(Key::O)], Action::OpenLine(OpenLineAt::Below)),
             (vec![key(Key::D)], Action::EnterOperator(Operator::Delete)),
+            (vec![key(Key::U)], Action::Undo),
+            (vec![ctrl(Key::R)], Action::Redo),
         ]
         .into_iter()
         .chain(mark_bindings),
