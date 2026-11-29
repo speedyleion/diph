@@ -2458,8 +2458,9 @@ mod tests {
 
     /// The view of 200 equal lines, after pressing `keys` one per frame.
     /// `keys` are separated by spaces, each a character, uppercase with
-    /// Shift, a key name such as `Down`, or either with `C-` for Ctrl or
-    /// `S-` for Shift.
+    /// Shift, a key name such as `Down`, or either with `C-` for Ctrl, `D-`
+    /// for the command key (Cmd on macOS, Ctrl elsewhere), or `S-` for
+    /// Shift.
     fn typed_in_unchanged_file(keys: &str) -> Harness<'static, TextView> {
         let mut harness = Harness::new_ui_state(show_view, unchanged_file());
         harness.run();
@@ -2475,8 +2476,8 @@ mod tests {
     }
 
     /// Presses `keys`, in [`typed_in_unchanged_file`]'s notation, one per
-    /// frame. A key with Shift or Ctrl comes after a press of that modifier
-    /// key, as a keyboard sends it.
+    /// frame. A key with Shift, Ctrl, or Cmd comes after a press of that
+    /// modifier key, as a keyboard sends it.
     fn press<State>(harness: &mut Harness<'_, State>, keys: &str) {
         for key in keys.split_whitespace() {
             let (modifiers, pressed) = key_press(key);
@@ -2485,6 +2486,9 @@ mod tests {
             }
             if modifiers.ctrl {
                 harness.key_press(Key::ControlLeft);
+            }
+            if modifiers.mac_cmd {
+                harness.key_press(Key::SuperLeft);
             }
             harness.key_press_modifiers(modifiers, pressed);
             if key.chars().count() == 1 {
@@ -2497,10 +2501,18 @@ mod tests {
     /// The modifiers and key of one key in [`typed_in_unchanged_file`]'s
     /// notation.
     fn key_press(key: &str) -> (Modifiers, Key) {
-        let (ctrl, name) = match key.strip_prefix("C-") {
-            // Ctrl is also the command key outside macOS.
-            Some(name) => (Modifiers::CTRL | Modifiers::COMMAND, name),
-            None => (Modifiers::NONE, key),
+        // egui reports Ctrl as the command key too outside macOS.
+        let (ctrl, command) = match cfg!(target_os = "macos") {
+            true => (Modifiers::CTRL, Modifiers::MAC_CMD | Modifiers::COMMAND),
+            false => (
+                Modifiers::CTRL | Modifiers::COMMAND,
+                Modifiers::CTRL | Modifiers::COMMAND,
+            ),
+        };
+        let (ctrl, name) = match (key.strip_prefix("C-"), key.strip_prefix("D-")) {
+            (Some(name), _) => (ctrl, name),
+            (_, Some(name)) => (command, name),
+            _ => (Modifiers::NONE, key),
         };
         let (shifted, name) = match name.strip_prefix("S-") {
             Some(name) => (true, name),
@@ -3021,8 +3033,8 @@ mod tests {
     }
 
     #[yare::parameterized(
-        in_normal_mode = { "i x Escape C-s" },
-        in_insert_mode = { "i x C-s" },
+        in_normal_mode = { "i x Escape D-s" },
+        in_insert_mode = { "i x D-s" },
     )]
     fn ctrl_s_emits_a_save_event_for_the_side_with_the_cursor(keys: &str) {
         let mut harness = Harness::new_ui_state(
@@ -3056,7 +3068,7 @@ mod tests {
         );
         harness.run();
         #[cfg(target_os = "macos")]
-        press(&mut harness, "C-r");
+        press(&mut harness, "D-r");
         #[cfg(not(target_os = "macos"))]
         press(&mut harness, "F5");
 
