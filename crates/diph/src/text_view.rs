@@ -803,8 +803,9 @@ impl TextView {
     }
 
     /// Undoes up to `count` changes to the cursor's side, the latest first.
-    fn undo(&mut self, count: usize) {
-        let Some(side) = self.cursor_side else {
+    /// Does nothing outside normal mode.
+    pub(crate) fn undo(&mut self, count: usize) {
+        let Some(side) = self.cursor_side.filter(|_| self.mode == Mode::Normal) else {
             return;
         };
         for _ in 0..count {
@@ -817,9 +818,9 @@ impl TextView {
     }
 
     /// Redoes up to `count` undone changes to the cursor's side, the latest
-    /// undone first.
-    fn redo(&mut self, count: usize) {
-        let Some(side) = self.cursor_side else {
+    /// undone first. Does nothing outside normal mode.
+    pub(crate) fn redo(&mut self, count: usize) {
+        let Some(side) = self.cursor_side.filter(|_| self.mode == Mode::Normal) else {
             return;
         };
         for _ in 0..count {
@@ -4206,10 +4207,19 @@ mod tests {
         ctrl_r_redoes_an_undone_change = { "d d d d 2 u C-r", "two\nthree\n" },
         an_edit_after_undoing_drops_the_redo = { "d d u j d d C-r", "one\nthree\n" },
         u_while_inserting_types_u = { "i u Escape", "uone\ntwo\nthree\n" },
+        the_undo_shortcut_undoes = { "d d D-z", "one\ntwo\nthree\n" },
+        the_redo_shortcut_redoes = { "d d u D-S-z", "two\nthree\n" },
     )]
     fn undo_and_redo(keys: &str, text: &str) {
         let harness = typed_in_three_lines(keys);
         assert_eq!(harness.state().diff.buffers()[1].text(), text);
+    }
+
+    #[test]
+    fn undo_does_nothing_while_inserting() {
+        let mut harness = typed_in_three_lines("d d i");
+        harness.state_mut().undo(1);
+        assert_eq!(harness.state().diff.buffers()[1].text(), "two\nthree\n");
     }
 
     #[test]

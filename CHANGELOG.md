@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `u` and `ctrl+r` to undo and redo edits.
+- Edit menu with Undo and Redo, on `ctrl+z` and `ctrl+shift+z` (`cmd` on
+  macOS).
 
 ## [0.1.8] - 2026-11-23
 

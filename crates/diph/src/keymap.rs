@@ -9,7 +9,7 @@ mod platform;
 #[path = "keymap/other.rs"]
 mod platform;
 
-pub(crate) use platform::{reload_shortcut, save_shortcut};
+pub(crate) use platform::{redo_shortcut, reload_shortcut, save_shortcut, undo_shortcut};
 
 /// The digit keys, in order from 0.
 const DIGITS: [Key; 10] = [
@@ -247,7 +247,9 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![key(Key::O)], Action::OpenLine(OpenLineAt::Below)),
             (vec![key(Key::D)], Action::EnterOperator(Operator::Delete)),
             (vec![key(Key::U)], Action::Undo),
+            (vec![undo_shortcut()], Action::Undo),
             (vec![ctrl(Key::R)], Action::Redo),
+            (vec![redo_shortcut()], Action::Redo),
         ]
         .into_iter()
         .chain(mark_bindings),

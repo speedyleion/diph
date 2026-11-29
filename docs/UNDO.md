@@ -2,8 +2,12 @@
 
 | Key | In normal mode |
 | --- | --- |
-| `u` | undoes the last change to the cursor's side |
-| `Ctrl+r` | redoes the last undone change to the cursor's side |
+| `u`, `Ctrl+z` | undoes the last change to the cursor's side |
+| `Ctrl+r`, `Ctrl+Shift+z` | redoes the last undo on the cursor's side |
+
+On macOS `Ctrl+z` and `Ctrl+Shift+z` are `Cmd+z` and `Cmd+Shift+z`. Undo
+and Redo are also on the **Edit** menu, with the same shortcuts. They act
+only in normal mode.
 
 A count before either key repeats it. A change is everything one command
 did: an insert session from entering insert mode to `Escape`, one delete,
