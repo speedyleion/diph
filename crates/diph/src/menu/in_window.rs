@@ -34,6 +34,20 @@ impl MenuBar {
                         ui.close();
                     }
                 });
+                ui.menu_button("Edit", |ui| {
+                    let undo = egui::Button::new("Undo")
+                        .shortcut_text(ui.ctx().format_shortcut(&keymap::undo_shortcut()));
+                    if ui.add(undo).clicked() {
+                        actions.push(MenuAction::Undo);
+                        ui.close();
+                    }
+                    let redo = egui::Button::new("Redo")
+                        .shortcut_text(ui.ctx().format_shortcut(&keymap::redo_shortcut()));
+                    if ui.add(redo).clicked() {
+                        actions.push(MenuAction::Redo);
+                        ui.close();
+                    }
+                });
                 ui.menu_button("View", |ui| {
                     ui.menu_button("Themes", |ui| {
                         if let Some(action) = self.theme_buttons(ui, self.theme) {

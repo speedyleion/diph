@@ -48,6 +48,8 @@ impl MenuBar {
             .filter_map(|event| match event.id.0.as_str() {
                 "save" => Some(MenuAction::Save),
                 "reload" => Some(MenuAction::Reload),
+                "undo" => Some(MenuAction::Undo),
+                "redo" => Some(MenuAction::Redo),
                 id => Theme::names()
                     .find(|&name| name == id)
                     .map(|name| MenuAction::Theme(name.to_owned())),
@@ -97,7 +99,12 @@ fn menu_bar(themes: &[CheckMenuItem]) -> muda::Result<muda::Menu> {
     let reload = MenuItem::with_id("reload", "Reload", true, None);
     reload.set_key_accelerator(accelerator(keymap::reload_shortcut()))?;
     let file = Submenu::with_items("File", true, &[&save, &reload])?;
-    muda::Menu::with_items(&[&app, &file, &view])
+    let undo = MenuItem::with_id("undo", "Undo", true, None);
+    undo.set_key_accelerator(accelerator(keymap::undo_shortcut()))?;
+    let redo = MenuItem::with_id("redo", "Redo", true, None);
+    redo.set_key_accelerator(accelerator(keymap::redo_shortcut()))?;
+    let edit = Submenu::with_items("Edit", true, &[&undo, &redo])?;
+    muda::Menu::with_items(&[&app, &file, &edit, &view])
 }
 
 fn accelerator(shortcut: egui::KeyboardShortcut) -> Option<KeyAccelerator> {
@@ -116,6 +123,7 @@ fn accelerator(shortcut: egui::KeyboardShortcut) -> Option<KeyAccelerator> {
         egui::Key::S => MudaKey::Character("s".to_owned()),
         egui::Key::R => MudaKey::Character("r".to_owned()),
         egui::Key::F => MudaKey::Character("f".to_owned()),
+        egui::Key::Z => MudaKey::Character("z".to_owned()),
         _ => return None,
     };
     Some(KeyAccelerator::new(modifiers, key))

@@ -222,6 +222,8 @@ fn handle_menu_action(
     match action {
         MenuAction::Save => handle_save_target(files, save_message, view.save_target()),
         MenuAction::Reload => handle_reload(files, view, save_message),
+        MenuAction::Undo => view.undo(1),
+        MenuAction::Redo => view.redo(1),
         MenuAction::Theme(name) => {
             if let Some(theme) = Theme::named(&name) {
                 *selected_theme = theme.name();

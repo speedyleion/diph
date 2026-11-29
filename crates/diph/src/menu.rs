@@ -14,6 +14,8 @@ mod platform;
 pub enum MenuAction {
     Save,
     Reload,
+    Undo,
+    Redo,
     Theme(String),
 }
 
