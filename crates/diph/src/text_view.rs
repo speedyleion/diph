@@ -31,6 +31,7 @@ use crate::palette::{
 };
 use crate::review::ReviewComment;
 use crate::selection::{Selection, SelectionKind, SelectionRange};
+use crate::undo::{Change, History, Splice};
 use crate::view_rows::{Gap, ViewRow, ViewRows};
 use crate::word::{
     a_word_object, find_word_backward, find_word_delete_end, find_word_end, inner_word_object,
@@ -176,6 +177,8 @@ pub struct TextView {
     /// The named marks on each side's text, as buffer positions. 0 for the
     /// left side, 1 for the right.
     marks: [HashMap<char, Position>; 2],
+    /// The changes made to the left and right side.
+    histories: [History; 2],
 }
 
 impl TextView {
@@ -214,6 +217,7 @@ impl TextView {
             palette: Palette::new(&theme),
             theme: Arc::new(theme),
             marks: Default::default(),
+            histories: Default::default(),
         };
         view.reset_diff_state();
         if !view.diff.changes().is_empty() {
@@ -233,6 +237,7 @@ impl TextView {
                 .min(self.rows_in_view.saturating_sub(1))
         });
         self.diff = diff;
+        self.histories = Default::default();
         self.diff.realign(&self.anchor_pairs());
         self.keep_cursor_in_text();
         self.scroll_to_top_row = self.cursor_position().map(|(side, position)| {
@@ -484,6 +489,14 @@ impl TextView {
         let counted_line = count.map(|line| line - 1);
         let raw_count = count;
         let count = count.unwrap_or(1).try_into().unwrap_or(isize::MAX);
+        let moves = matches!(
+            action,
+            Action::CharLeft | Action::CharRight | Action::LineDown | Action::LineUp
+        );
+        if self.mode == Mode::Insert && moves {
+            // As in vim, moving the cursor while inserting starts a new change.
+            self.start_change();
+        }
         match action {
             Action::PrevChange => self.step_change(-1),
             Action::NextChange => self.step_change(1),
@@ -597,6 +610,8 @@ impl TextView {
                 }
             }
             Action::CancelOperator => {}
+            Action::Undo => self.undo(raw_count.unwrap_or(1)),
+            Action::Redo => self.redo(raw_count.unwrap_or(1)),
         }
         None
     }
@@ -756,17 +771,101 @@ impl TextView {
 
     /// Edits the buffer of `side` with `edit` and starts highlighting the
     /// side again. Until the colors arrive, the side's colors move with the
-    /// text the edit changed. Returns the change `edit` made.
+    /// text the edit changed, and the edit is kept in the side's history to
+    /// undo. Returns the change `edit` made.
     fn edit(&mut self, side: usize, edit: impl FnOnce(&mut Buffer) -> Edit) -> Edit {
+        let (edit, splice) = self.apply_edit(side, edit);
+        if let Some(splice) = splice {
+            self.histories[side].record(splice);
+        }
+        edit
+    }
+
+    /// Edits the buffer of `side` as [`Self::edit`] does, without recording
+    /// the edit. Returns the change `edit` made and, when it changed any
+    /// lines, the splice that reverts it.
+    fn apply_edit(
+        &mut self,
+        side: usize,
+        edit: impl FnOnce(&mut Buffer) -> Edit,
+    ) -> (Edit, Option<Splice>) {
+        let before = self.diff.buffers()[side].lines().to_vec();
         let anchors = self.anchor_pairs();
         let edit = self.diff.edit(side, &anchors, edit);
+        let splice = Splice::reverting(&before, self.diff.buffers()[side].lines(), &edit);
         self.colors[side].apply(&edit);
         for comment in &mut self.comments {
             comment.range.apply(side, &edit);
         }
         self.shift_marks(side, &edit);
         self.rehighlight(side);
-        edit
+        (edit, splice)
+    }
+
+    /// Undoes up to `count` changes to the cursor's side, the latest first.
+    fn undo(&mut self, count: usize) {
+        let Some(side) = self.cursor_side else {
+            return;
+        };
+        for _ in 0..count {
+            let Some(change) = self.histories[side].undo.pop() else {
+                break;
+            };
+            let redo = self.revert(side, change);
+            self.histories[side].redo.push(redo);
+        }
+    }
+
+    /// Redoes up to `count` undone changes to the cursor's side, the latest
+    /// undone first.
+    fn redo(&mut self, count: usize) {
+        let Some(side) = self.cursor_side else {
+            return;
+        };
+        for _ in 0..count {
+            let Some(change) = self.histories[side].redo.pop() else {
+                break;
+            };
+            let undo = self.revert(side, change);
+            self.histories[side].undo.push(undo);
+        }
+    }
+
+    /// Puts back the lines each edit of `change` replaced on `side`, the
+    /// latest edit first, and moves the cursor to the first line put back.
+    /// Returns the change that makes the edits again.
+    fn revert(&mut self, side: usize, change: Change) -> Change {
+        self.selection = None;
+        let splices: Vec<_> = change
+            .splices
+            .into_iter()
+            .rev()
+            .filter_map(|splice| self.revert_splice(side, splice))
+            .collect();
+        self.keep_cursor_in_text();
+        if let Some(line) = splices.last().map(|splice| splice.start) {
+            self.move_cursor(|c, b| {
+                c.go_to_line(b, line);
+                c.go_to_line_start(b);
+            });
+        }
+        Change { splices }
+    }
+
+    /// Puts back the lines `splice` replaced on `side`. Returns the splice
+    /// that replaces them again.
+    fn revert_splice(&mut self, side: usize, splice: Splice) -> Option<Splice> {
+        let lines = splice.start..splice.start + splice.inserted;
+        let (_, redo) = self.apply_edit(side, |b| b.replace_lines(lines, &splice.removed));
+        redo
+    }
+
+    /// Starts a new change on the cursor's side, which the edits until the
+    /// next one belong to.
+    fn start_change(&mut self) {
+        if let Some(side) = self.cursor_side {
+            self.histories[side].start_change();
+        }
     }
 
     /// Moves the cursor to the named mark on its side. When `line_start` is
@@ -901,6 +1000,7 @@ impl TextView {
     fn insert(&mut self, at: InsertAt) {
         self.selection = None;
         self.mode = Mode::Insert;
+        self.start_change();
         self.move_cursor(|c, b| match at {
             InsertAt::BeforeCursor => {
                 c.set_between_characters(b, true);
@@ -935,6 +1035,7 @@ impl TextView {
             line: current.line,
             column,
         };
+        self.start_change();
         self.edit(side, |b| b.insert(insertion, "\n"));
         self.mode = Mode::Insert;
         self.move_cursor(|c, b| {
@@ -947,6 +1048,7 @@ impl TextView {
     /// as vim does.
     fn leave_insert(&mut self) {
         self.mode = Mode::Normal;
+        self.histories.iter_mut().for_each(History::end_change);
         self.move_cursor(|c, b| {
             c.move_column(b, -1);
             c.set_between_characters(b, false);
@@ -2356,8 +2458,9 @@ mod tests {
 
     /// The view of 200 equal lines, after pressing `keys` one per frame.
     /// `keys` are separated by spaces, each a character, uppercase with
-    /// Shift, a key name such as `Down`, or either with `C-` for Ctrl or
-    /// `S-` for Shift.
+    /// Shift, a key name such as `Down`, or either with `C-` for Ctrl, `D-`
+    /// for the command key (Cmd on macOS, Ctrl elsewhere), or `S-` for
+    /// Shift.
     fn typed_in_unchanged_file(keys: &str) -> Harness<'static, TextView> {
         let mut harness = Harness::new_ui_state(show_view, unchanged_file());
         harness.run();
@@ -2373,8 +2476,8 @@ mod tests {
     }
 
     /// Presses `keys`, in [`typed_in_unchanged_file`]'s notation, one per
-    /// frame. A key with Shift or Ctrl comes after a press of that modifier
-    /// key, as a keyboard sends it.
+    /// frame. A key with Shift, Ctrl, or Cmd comes after a press of that
+    /// modifier key, as a keyboard sends it.
     fn press<State>(harness: &mut Harness<'_, State>, keys: &str) {
         for key in keys.split_whitespace() {
             let (modifiers, pressed) = key_press(key);
@@ -2383,6 +2486,9 @@ mod tests {
             }
             if modifiers.ctrl {
                 harness.key_press(Key::ControlLeft);
+            }
+            if modifiers.mac_cmd {
+                harness.key_press(Key::SuperLeft);
             }
             harness.key_press_modifiers(modifiers, pressed);
             if key.chars().count() == 1 {
@@ -2395,10 +2501,18 @@ mod tests {
     /// The modifiers and key of one key in [`typed_in_unchanged_file`]'s
     /// notation.
     fn key_press(key: &str) -> (Modifiers, Key) {
-        let (ctrl, name) = match key.strip_prefix("C-") {
-            // Ctrl is also the command key outside macOS.
-            Some(name) => (Modifiers::CTRL | Modifiers::COMMAND, name),
-            None => (Modifiers::NONE, key),
+        // egui reports Ctrl as the command key too outside macOS.
+        let (ctrl, command) = match cfg!(target_os = "macos") {
+            true => (Modifiers::CTRL, Modifiers::MAC_CMD | Modifiers::COMMAND),
+            false => (
+                Modifiers::CTRL | Modifiers::COMMAND,
+                Modifiers::CTRL | Modifiers::COMMAND,
+            ),
+        };
+        let (ctrl, name) = match (key.strip_prefix("C-"), key.strip_prefix("D-")) {
+            (Some(name), _) => (ctrl, name),
+            (_, Some(name)) => (command, name),
+            _ => (Modifiers::NONE, key),
         };
         let (shifted, name) = match name.strip_prefix("S-") {
             Some(name) => (true, name),
@@ -2919,8 +3033,8 @@ mod tests {
     }
 
     #[yare::parameterized(
-        in_normal_mode = { "i x Escape C-s" },
-        in_insert_mode = { "i x C-s" },
+        in_normal_mode = { "i x Escape D-s" },
+        in_insert_mode = { "i x D-s" },
     )]
     fn ctrl_s_emits_a_save_event_for_the_side_with_the_cursor(keys: &str) {
         let mut harness = Harness::new_ui_state(
@@ -2954,7 +3068,7 @@ mod tests {
         );
         harness.run();
         #[cfg(target_os = "macos")]
-        press(&mut harness, "C-r");
+        press(&mut harness, "D-r");
         #[cfg(not(target_os = "macos"))]
         press(&mut harness, "F5");
 
@@ -4068,5 +4182,66 @@ mod tests {
             harness.state().marks[0].get(&'a').copied(),
             Some(Position { line: 1, column: 0 })
         );
+    }
+
+    /// A view of "one", "two", and "three" on both sides, after pressing
+    /// `keys`.
+    fn typed_in_three_lines(keys: &str) -> Harness<'static, TextView> {
+        let text = "one\ntwo\nthree\n";
+        let diff = SideBySide::new([Buffer::new(text), Buffer::new(text)]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, keys);
+        harness
+    }
+
+    #[yare::parameterized(
+        an_insert_session_is_one_change = { "i x y Escape u", "one\ntwo\nthree\n" },
+        an_opened_line_goes_with_the_text_typed_in_it = { "o x Escape u", "one\ntwo\nthree\n" },
+        an_arrow_key_while_inserting_starts_a_new_change = { "i x Right y Escape u", "xone\ntwo\nthree\n" },
+        a_line_joined_by_backspace_comes_back = { "j i Backspace Escape u", "one\ntwo\nthree\n" },
+        each_delete_is_its_own_change = { "d d d d u", "two\nthree\n" },
+        a_count_undoes_that_many_changes = { "d d d d 2 u", "one\ntwo\nthree\n" },
+        a_count_past_the_first_change_stops_at_it = { "d d 5 u", "one\ntwo\nthree\n" },
+        ctrl_r_redoes_an_undone_change = { "d d d d 2 u C-r", "two\nthree\n" },
+        an_edit_after_undoing_drops_the_redo = { "d d u j d d C-r", "one\nthree\n" },
+        u_while_inserting_types_u = { "i u Escape", "uone\ntwo\nthree\n" },
+    )]
+    fn undo_and_redo(keys: &str, text: &str) {
+        let harness = typed_in_three_lines(keys);
+        assert_eq!(harness.state().diff.buffers()[1].text(), text);
+    }
+
+    #[test]
+    fn undo_moves_the_cursor_to_the_first_line_it_puts_back() {
+        let harness = typed_in_three_lines("j l d d g g u");
+        assert_eq!(
+            harness.state().cursor_position(),
+            Some((1, Position { line: 1, column: 0 }))
+        );
+    }
+
+    #[yare::parameterized(
+        dp_is_not_undone_on_the_cursors_side = { "d p u", ["b\n", "b\n"] },
+        dp_is_undone_on_the_side_it_changed = { "d p C-w h u", ["a\n", "b\n"] },
+        do_is_undone_on_the_cursors_side = { "d o u", ["a\n", "b\n"] },
+    )]
+    fn each_side_undoes_its_own_changes(keys: &str, texts: [&str; 2]) {
+        let diff = SideBySide::new([Buffer::new("a\n"), Buffer::new("b\n")]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, keys);
+        let buffers = harness.state().diff.buffers();
+        assert_eq!([buffers[0].text(), buffers[1].text()], texts);
+    }
+
+    #[test]
+    fn reload_forgets_the_changes_to_undo() {
+        let mut harness = typed_in_three_lines("d d");
+        let text = "one\ntwo\n";
+        let diff = SideBySide::new([Buffer::new(text), Buffer::new(text)]);
+        harness.state_mut().reload(diff);
+        press(&mut harness, "u");
+        assert_eq!(harness.state().diff.buffers()[1].text(), text);
     }
 }

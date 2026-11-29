@@ -7,6 +7,7 @@ mod palette;
 mod review;
 mod selection;
 mod text_view;
+mod undo;
 mod view_rows;
 mod word;
 

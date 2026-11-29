@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `u` and `ctrl+r` to undo and redo edits.
+
 ## [0.1.8] - 2026-11-23
 
 ### Changed

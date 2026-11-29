@@ -9,6 +9,7 @@ diph has three modes, each shown in the status bar: **normal** (no label),
 
 - [Motions](MOTIONS.md)
 - [Changes](CHANGES.md)
+- [Undo](UNDO.md)
 - [Marks](MARKS.md)
 - [Selections](SELECTIONS.md)
 - [Reviews](REVIEWS.md)
