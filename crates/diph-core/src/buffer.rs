@@ -2,8 +2,8 @@
 
 use std::ops::Range;
 
-/// A character in a buffer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A character in a buffer. Positions order as they come in the buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Position {
     /// Index of the line in the buffer.
     pub line: usize,
