@@ -4,8 +4,8 @@
 
 | Key | Moves the cursor |
 | --- | --- |
-| `p`, `Shift+F7` | to the change before the cursor |
-| `n`, `F7` | to the change after the cursor |
+| `{`, `Shift+F7` | to the change before the cursor |
+| `}`, `F7` | to the change after the cursor |
 
 A jump scrolls the change into view.
 

@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Edit menu with Undo and Redo, on `ctrl+z` and `ctrl+shift+z` (`cmd` on
   macOS).
 
+### Changed
+
+- `}` and `{` move to the next and previous change, replacing `n` and `p`.
+- `]r` and `[r` move to the next and previous comment, replacing `]c` and
+  `[c`.
+- `r` opens up a review comment replacing `c`.
+
 ## [0.1.8] - 2026-11-23
 
 ### Changed
