@@ -5,6 +5,7 @@ mod keymap;
 mod menu;
 mod palette;
 mod review;
+mod search;
 mod selection;
 mod text_view;
 mod undo;

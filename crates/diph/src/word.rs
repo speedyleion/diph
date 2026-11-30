@@ -26,7 +26,7 @@ pub(crate) fn char_kind(c: char) -> CharKind {
 
 /// The character column range of the word or whitespace span under `column`
 /// on `line`. None when `column` is past the line's characters.
-fn inner_word_range(line: &str, column: usize) -> Option<Range<usize>> {
+pub(crate) fn inner_word_range(line: &str, column: usize) -> Option<Range<usize>> {
     let chars: Vec<char> = line.chars().collect();
     let (first, second) = chars.split_at_checked(column)?;
     let target = char_kind(*second.first()?);
