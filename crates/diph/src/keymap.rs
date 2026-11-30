@@ -74,12 +74,12 @@ pub(crate) enum Action {
     StartCharacterSelection,
     StartLineSelection,
     CancelSelection,
-    /// Opens a comment box on the selection or the cursor's line.
-    Comment,
-    NextComment,
-    PrevComment,
-    SaveComment,
-    DiscardComment,
+    /// Opens a review comment box on the selection or the cursor's line.
+    ReviewComment,
+    NextReviewComment,
+    PrevReviewComment,
+    SaveReviewComment,
+    DiscardReviewComment,
     Insert(InsertAt),
     OpenLine(OpenLineAt),
     NormalMode,
@@ -238,14 +238,14 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![key(Key::V)], Action::StartCharacterSelection),
             (vec![shift(Key::V)], Action::StartLineSelection),
             (vec![key(Key::Escape)], Action::CancelSelection),
-            (vec![key(Key::C)], Action::Comment),
+            (vec![key(Key::R)], Action::ReviewComment),
             (
                 vec![key(Key::CloseBracket), key(Key::R)],
-                Action::NextComment,
+                Action::NextReviewComment,
             ),
             (
                 vec![key(Key::OpenBracket), key(Key::R)],
-                Action::PrevComment,
+                Action::PrevReviewComment,
             ),
             (vec![key(Key::I)], Action::Insert(InsertAt::BeforeCursor)),
             (vec![key(Key::A)], Action::Insert(InsertAt::AfterCursor)),
@@ -380,11 +380,11 @@ pub(crate) fn insert_keymap() -> Keymap<Action> {
     ])
 }
 
-pub(crate) fn comment_keymap() -> Keymap<Action> {
+pub(crate) fn review_comment_keymap() -> Keymap<Action> {
     let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
     Keymap::new([
-        (vec![key(Key::Enter)], Action::SaveComment),
-        (vec![key(Key::Escape)], Action::DiscardComment),
+        (vec![key(Key::Enter)], Action::SaveReviewComment),
+        (vec![key(Key::Escape)], Action::DiscardReviewComment),
     ])
 }
 

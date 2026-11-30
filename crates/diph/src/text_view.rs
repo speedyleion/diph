@@ -23,8 +23,8 @@ use itertools::{
 use crate::comment::{Comment, CommentRange};
 use crate::cursor::Cursor;
 use crate::keymap::{
-    Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, comment_keymap,
-    insert_keymap, normal_keymap, operator_keymap, pressed_key,
+    Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, insert_keymap,
+    normal_keymap, operator_keymap, pressed_key, review_comment_keymap,
 };
 use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
@@ -210,7 +210,7 @@ impl TextView {
             key_handled: false,
             normal_keys: normal_keymap(),
             insert_keys: insert_keymap(),
-            comment_keys: comment_keymap(),
+            comment_keys: review_comment_keymap(),
             operator_keys: operator_keymap(),
             colors: Default::default(),
             colors_rx: None,
@@ -562,11 +562,11 @@ impl TextView {
             Action::StartCharacterSelection => self.start_selection(SelectionKind::Character),
             Action::StartLineSelection => self.start_selection(SelectionKind::Line),
             Action::CancelSelection => self.selection = None,
-            Action::Comment => self.start_comment(),
-            Action::NextComment => self.step_comment(count),
-            Action::PrevComment => self.step_comment(-count),
-            Action::SaveComment => return self.save_comment(),
-            Action::DiscardComment => {
+            Action::ReviewComment => self.start_comment(),
+            Action::NextReviewComment => self.step_comment(count),
+            Action::PrevReviewComment => self.step_comment(-count),
+            Action::SaveReviewComment => return self.save_comment(),
+            Action::DiscardReviewComment => {
                 self.draft = None;
                 self.editing = None;
                 self.mode = Mode::Normal;
@@ -1570,8 +1570,8 @@ fn comment_buttons(ui: &mut egui::Ui, rect: Rect) -> Option<Action> {
     let button = |text| egui::Button::new(text).sense(Sense::CLICK);
     let comment = ui.add(button("Comment")).on_hover_text("Enter");
     let cancel = ui.add(button("Cancel")).on_hover_text("Escape");
-    let comment = comment.clicked().then_some(Action::SaveComment);
-    comment.or(cancel.clicked().then_some(Action::DiscardComment))
+    let comment = comment.clicked().then_some(Action::SaveReviewComment);
+    comment.or(cancel.clicked().then_some(Action::DiscardReviewComment))
 }
 
 /// Shortens `label` to fit `width`, keeping its filename when possible.
@@ -2940,7 +2940,7 @@ mod tests {
     #[yare::parameterized(
         insert_after_i = { "i", Some("-- INSERT --") },
         insert_after_a = { "a", Some("-- INSERT --") },
-        comment_after_c = { "c", Some("-- COMMENT --") },
+        comment_after_r = { "r", Some("-- COMMENT --") },
         none_after_escape = { "i Escape", None },
         none_before_i = { "", None },
     )]
@@ -3542,7 +3542,7 @@ mod tests {
 
     #[test]
     fn typing_in_comment_mode_writes_the_comment_and_leaves_the_text() {
-        let harness = typed_in_unchanged_file("c i x");
+        let harness = typed_in_unchanged_file("r i x");
 
         let view = harness.state();
         let comment = view.draft.as_ref().map(|draft| draft.text.as_str());
@@ -3554,13 +3554,13 @@ mod tests {
 
     #[yare::parameterized(
         the_cursor_line_without_a_selection = {
-            "j c", SelectionKind::Line, Position { line: 1, column: 0 }, Position { line: 1, column: 0 }
+            "j r", SelectionKind::Line, Position { line: 1, column: 0 }, Position { line: 1, column: 0 }
         },
         the_lines_of_a_line_selection = {
-            "V j c", SelectionKind::Line, Position { line: 0, column: 0 }, Position { line: 1, column: 0 }
+            "V j r", SelectionKind::Line, Position { line: 0, column: 0 }, Position { line: 1, column: 0 }
         },
         the_characters_of_a_character_selection = {
-            "l v l c", SelectionKind::Character, Position { line: 0, column: 1 }, Position { line: 0, column: 2 }
+            "l v l r", SelectionKind::Character, Position { line: 0, column: 1 }, Position { line: 0, column: 2 }
         },
     )]
     fn c_comments_on(keys: &str, kind: SelectionKind, start: Position, end: Position) {
@@ -3577,7 +3577,7 @@ mod tests {
 
     #[test]
     fn escape_discards_the_comment_and_returns_to_normal_mode() {
-        let harness = typed_in_unchanged_file("c x Escape j");
+        let harness = typed_in_unchanged_file("r x Escape j");
 
         let view = harness.state();
         let line = view.cursor_position().map(|(_, position)| position.line);
@@ -3585,8 +3585,8 @@ mod tests {
     }
 
     #[yare::parameterized(
-        an_empty_box_takes_three_rows_under_the_last_line = { "V j c", Gap { after: 1, rows: 3 } },
-        each_line_of_the_comment_adds_a_row = { "c x S-Enter y", Gap { after: 0, rows: 4 } },
+        an_empty_box_takes_three_rows_under_the_last_line = { "V j r", Gap { after: 1, rows: 3 } },
+        each_line_of_the_comment_adds_a_row = { "r x S-Enter y", Gap { after: 0, rows: 4 } },
     )]
     fn the_comment_box_takes_a_gap(keys: &str, gap: Gap) {
         let harness = typed_in_unchanged_file(keys);
@@ -3595,14 +3595,14 @@ mod tests {
     }
 
     #[yare::parameterized(
-        enter_saves_the_comment = { "c x Enter", vec!["x"] },
-        an_empty_comment_is_not_saved = { "c Enter", vec![] },
-        escape_does_not_save_the_comment = { "c x Escape", vec![] },
-        c_on_a_commented_line_edits_its_comment = { "c x Enter c y Enter", vec!["xy"] },
-        emptying_a_comment_deletes_it = { "c x Enter c Backspace Enter", vec![] },
-        escape_leaves_an_edited_comment_as_it_was = { "c x Enter c y Escape", vec!["x"] },
-        c_with_a_selection_adds_a_comment = { "c x Enter V c y Enter", vec!["x", "y"] },
-        shift_enter_starts_a_new_line = { "c x S-Enter y Enter", vec!["x\ny"] },
+        enter_saves_the_comment = { "r x Enter", vec!["x"] },
+        an_empty_comment_is_not_saved = { "r Enter", vec![] },
+        escape_does_not_save_the_comment = { "r x Escape", vec![] },
+        c_on_a_commented_line_edits_its_comment = { "r x Enter r y Enter", vec!["xy"] },
+        emptying_a_comment_deletes_it = { "r x Enter r Backspace Enter", vec![] },
+        escape_leaves_an_edited_comment_as_it_was = { "r x Enter r y Escape", vec!["x"] },
+        c_with_a_selection_adds_a_comment = { "r x Enter V r y Enter", vec!["x", "y"] },
+        shift_enter_starts_a_new_line = { "r x S-Enter y Enter", vec!["x\ny"] },
     )]
     fn saved_comments(keys: &str, texts: Vec<&str>) {
         let harness = typed_in_unchanged_file(keys);
@@ -3614,16 +3614,16 @@ mod tests {
 
     #[yare::parameterized(
         a_saved_comment_keeps_its_box_beside_the_draft = {
-            "c x Enter j c", vec![Gap { after: 0, rows: 2 }, Gap { after: 1, rows: 3 }]
+            "r x Enter j r", vec![Gap { after: 0, rows: 2 }, Gap { after: 1, rows: 3 }]
         },
         boxes_follow_the_order_of_their_lines = {
-            "j c x Enter k c", vec![Gap { after: 0, rows: 3 }, Gap { after: 1, rows: 2 }]
+            "j r x Enter k r", vec![Gap { after: 0, rows: 3 }, Gap { after: 1, rows: 2 }]
         },
         an_edited_comment_shows_only_the_draft_box = {
-            "c x Enter c", vec![Gap { after: 0, rows: 3 }]
+            "r x Enter r", vec![Gap { after: 0, rows: 3 }]
         },
         boxes_under_one_line_follow_each_other = {
-            "c x S-Enter y Enter V c", vec![Gap { after: 0, rows: 3 }, Gap { after: 0, rows: 3 }]
+            "r x S-Enter y Enter V r", vec![Gap { after: 0, rows: 3 }, Gap { after: 0, rows: 3 }]
         },
     )]
     fn comment_boxes(keys: &str, gaps: Vec<Gap>) {
@@ -3633,10 +3633,10 @@ mod tests {
     }
 
     #[yare::parameterized(
-        saving_a_comment = { "c x Enter", vec![ViewEvent::CommentsChanged] },
-        not_saving_an_empty_comment = { "c Enter", vec![] },
+        saving_a_comment = { "r x Enter", vec![ViewEvent::CommentsChanged] },
+        not_saving_an_empty_comment = { "r Enter", vec![] },
         deleting_a_comment = {
-            "c x Enter c Backspace Enter",
+            "r x Enter r Backspace Enter",
             vec![ViewEvent::CommentsChanged, ViewEvent::CommentsChanged]
         },
     )]
@@ -3659,7 +3659,7 @@ mod tests {
         cancel_discards_the_comment = { "Cancel", vec![] },
     )]
     fn clicking_a_comment_box_button(label: &str, texts: Vec<&str>) {
-        let mut harness = typed_in_unchanged_file("c x");
+        let mut harness = typed_in_unchanged_file("r x");
 
         harness.get_by_role_and_label(Role::Button, label).click();
         harness.run();
@@ -3679,7 +3679,7 @@ mod tests {
             (unchanged_file(), Vec::new()),
         );
         harness.run();
-        press(&mut harness, "c x");
+        press(&mut harness, "r x");
 
         harness
             .get_by_role_and_label(Role::Button, "Comment")
@@ -3691,7 +3691,7 @@ mod tests {
 
     #[test]
     fn review_comments_quote_the_commented_lines_of_their_side() {
-        let harness = typed_in_unchanged_file("j V j c x Enter");
+        let harness = typed_in_unchanged_file("j V j r x Enter");
 
         let paths = [Path::new("old.rs"), Path::new("new.rs")];
         let comments = harness.state().review_comments(paths);
@@ -3833,7 +3833,7 @@ mod tests {
 
     #[test]
     fn a_comment_moves_with_lines_typed_above_it() {
-        let harness = typed_in_unchanged_file("j c x Enter k O Escape");
+        let harness = typed_in_unchanged_file("j r x Enter k O Escape");
 
         let lines: Vec<_> = harness
             .state()
