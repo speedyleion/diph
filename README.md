@@ -26,13 +26,13 @@ and [docs/FILES.md](docs/FILES.md).
 
 ## Review comments
 
-Pressing `c` in normal mode will start a review comment at the cursor position.
+Pressing `r` in normal mode will start a review comment at the cursor position.
 Enter or the Comment button saves the comment, and Shift+Enter starts a new line
-in it. Escape or the Cancel button discards it. Pressing `c` on a commented line
-edits the comment. Saving an empty comment delets it.
+in it. Escape or the Cancel button discards it. Pressing `r` on a commented line
+edits the comment. Saving an empty comment deletes it.
 `--review <file>` specifies a file to save review comments to. Comments from
 multiple files can be written to the same review file. Re-opening a file in
 `diph` and adding or removing comments will replace all comments in the review
 file for the file(s) being diffed.
 
-`]r` and `[r` move to the next and previous comment
+`]r` and `[r` move to the next and previous review comment

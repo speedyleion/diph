@@ -17,6 +17,9 @@
 | `^` | to the first non-blank character of the line |
 | `$` | to the end of the line |
 | `0` | to the first character of the line |
+| `w` | forward one word |
+| `b` | backward one word |
+| `e` | forward one word end |
 | `zz` | to the center of the view |
 | `zt` | to the top of the view |
 | `zb` | to the bottom of the view |
