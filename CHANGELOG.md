@@ -9,14 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `u` and `ctrl+r` to undo and redo edits.
+- Word motions: `w` forward one word, `b` backward one word, `e` forward one
+  word end.
+- Delete operator: `dd` delete current line, `dw` delete to end of word, `diw`
+  delete current word, `daw` delete word and surrounding whitespace.
+- Undo and redo: `u` and `ctrl+r` to undo and redo edits.
 - Edit menu with Undo and Redo, on `ctrl+z` and `ctrl+shift+z` (`cmd` on
   macOS).
 
 ### Changed
 
 - `}` and `{` move to the next and previous change, replacing `n` and `p`.
-- `]r` and `[r` move to the next and previous comment, replacing `]c` and
+- `]r` and `[r` move to the next and previous review comment, replacing `]c` and
   `[c`.
 - `r` opens up a review comment replacing `c`.
 
