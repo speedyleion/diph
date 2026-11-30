@@ -23,5 +23,5 @@ Comments are written to the file named by the `--review` command line argument.
 | Key | Opens or moves a comment |
 | --- | --- |
 | `c` | a comment box on the selection, or the cursor's line |
-| `]c` | to the next comment |
-| `[c` | to the previous comment |
+| `]r` | to the next comment |
+| `[r` | to the previous comment |

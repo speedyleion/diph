@@ -191,9 +191,9 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
     });
     Keymap::new(
         [
-            (vec![key(Key::P)], Action::PrevChange),
+            (vec![shift(Key::OpenCurlyBracket)], Action::PrevChange),
             (vec![shift(Key::F7)], Action::PrevChange),
-            (vec![key(Key::N)], Action::NextChange),
+            (vec![shift(Key::CloseCurlyBracket)], Action::NextChange),
             (vec![key(Key::F7)], Action::NextChange),
             (vec![key(Key::Z), key(Key::B)], Action::CursorBottom),
             (vec![key(Key::Z), key(Key::T)], Action::CursorTop),
@@ -232,11 +232,11 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![key(Key::Escape)], Action::CancelSelection),
             (vec![key(Key::C)], Action::Comment),
             (
-                vec![key(Key::CloseBracket), key(Key::C)],
+                vec![key(Key::CloseBracket), key(Key::R)],
                 Action::NextComment,
             ),
             (
-                vec![key(Key::OpenBracket), key(Key::C)],
+                vec![key(Key::OpenBracket), key(Key::R)],
                 Action::PrevComment,
             ),
             (vec![key(Key::I)], Action::Insert(InsertAt::BeforeCursor)),

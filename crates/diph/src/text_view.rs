@@ -360,12 +360,12 @@ impl TextView {
                 let button = |text| egui::Button::new(text).sense(Sense::CLICK);
                 if ui
                     .add(button("Prev"))
-                    .on_hover_text("p / Shift+F7")
+                    .on_hover_text("{ / Shift+F7")
                     .clicked()
                 {
                     self.step_change(-1);
                 }
-                if ui.add(button("Next")).on_hover_text("n / F7").clicked() {
+                if ui.add(button("Next")).on_hover_text("} / F7").clicked() {
                     self.step_change(1);
                 }
                 let current = self
@@ -2297,14 +2297,10 @@ mod tests {
         harness.run();
         harness.get_by_label("change 1 of 3");
 
-        harness.key_press(Key::P);
-        harness.run();
+        press(&mut harness, "{");
         harness.get_by_label("change 1 of 3");
 
-        for _ in 0..3 {
-            harness.key_press(Key::N);
-        }
-        harness.run();
+        press(&mut harness, "} } }");
         harness.get_by_label("change 3 of 3");
 
         harness.key_press_modifiers(egui::Modifiers::SHIFT, Key::F7);
@@ -2427,7 +2423,7 @@ mod tests {
         expected_next: usize,
     ) {
         // The view opens at the first change (a deletion on the other side),
-        // placing the cursor on the equal line before it. Pressing n should
+        // placing the cursor on the equal line before it. Pressing } should
         // advance to the next change, not re-jump to the same one.
         let mut view = TextView::new(
             SideBySide::new([Buffer::new(left), Buffer::new(right)]),
@@ -2520,7 +2516,7 @@ mod tests {
             None => (false, name),
         };
         let shift = if shifted
-            || matches!(name, "$" | "^")
+            || matches!(name, "$" | "^" | "{" | "}")
             || (name.len() == 1 && name != name.to_lowercase())
         {
             Modifiers::SHIFT
@@ -2773,8 +2769,7 @@ mod tests {
     fn stepping_to_a_change_moves_the_cursor_to_it() {
         let mut harness = Harness::new_ui_state(show_view, three_changes());
         harness.run();
-        harness.key_press(Key::N);
-        harness.run();
+        press(&mut harness, "}");
         let cursor = harness.state().cursor_position();
         assert_eq!(
             cursor,
@@ -3706,14 +3701,14 @@ mod tests {
     }
 
     #[yare::parameterized(
-        next_goes_to_the_first_comment_below = { "] c", 1, 2 },
-        next_crosses_to_the_other_side = { "] c ] c", 0, 5 },
-        next_takes_a_count = { "2 ] c", 0, 5 },
-        next_stays_put_after_the_last = { "] c ] c ] c ] c", 1, 9 },
-        prev_goes_to_the_first_comment_above = { "G [ c", 1, 9 },
-        prev_stays_put_before_the_first = { "] c [ c", 1, 2 },
+        next_goes_to_the_first_comment_below = { "] r", 1, 2 },
+        next_crosses_to_the_other_side = { "] r ] r", 0, 5 },
+        next_takes_a_count = { "2 ] r", 0, 5 },
+        next_stays_put_after_the_last = { "] r ] r ] r ] r", 1, 9 },
+        prev_goes_to_the_first_comment_above = { "G [ r", 1, 9 },
+        prev_stays_put_before_the_first = { "] r [ r", 1, 2 },
     )]
-    fn bracket_c_steps_between_comments(keys: &str, side: usize, line: usize) {
+    fn bracket_r_steps_between_comments(keys: &str, side: usize, line: usize) {
         let comments = vec![line_comment(1, 9), line_comment(1, 2), line_comment(0, 5)];
         let view = TextView::new(unchanged_file().diff, comments);
         let mut harness = Harness::new_ui_state(show_view, view);
@@ -3729,7 +3724,7 @@ mod tests {
         a_fitting_comment_keeps_its_last_line_in_view = { 90, 95, true },
         a_tall_comment_keeps_its_first_line_in_view = { 20, 80, false },
     )]
-    fn bracket_c_keeps_comment_lines_in_view(
+    fn bracket_r_keeps_comment_lines_in_view(
         start_line: usize,
         end_line: usize,
         last_line_in_view: bool,
@@ -3756,7 +3751,7 @@ mod tests {
         let mut harness = Harness::new_ui_state(show_view, view);
         harness.run();
 
-        press(&mut harness, "] c");
+        press(&mut harness, "] r");
 
         let view = harness.state();
         let start_row = view.view_row_of(1, start_line);
@@ -3767,14 +3762,14 @@ mod tests {
     }
 
     #[test]
-    fn bracket_c_keeps_the_first_comment_box_in_view_from_the_top() {
+    fn bracket_r_keeps_the_first_comment_box_in_view_from_the_top() {
         let comment_line = 90;
         let comments = vec![line_comment(1, comment_line), line_comment(1, 160)];
         let view = TextView::new(unchanged_file().diff, comments);
         let mut harness = Harness::new_ui_state(show_view, view);
         harness.run();
 
-        press(&mut harness, "] c");
+        press(&mut harness, "] r");
 
         let view = harness.state();
         let comment_row = view.view_row_of(1, comment_line);
