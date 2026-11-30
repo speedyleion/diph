@@ -23,8 +23,8 @@ use itertools::{
 use crate::comment::{Comment, CommentRange};
 use crate::cursor::Cursor;
 use crate::keymap::{
-    Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, comment_keymap,
-    insert_keymap, normal_keymap, operator_keymap, pressed_key,
+    Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, insert_keymap,
+    normal_keymap, operator_keymap, pressed_key, review_comment_keymap,
 };
 use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
@@ -207,7 +207,7 @@ impl TextView {
             key_handled: false,
             normal_keys: normal_keymap(),
             insert_keys: insert_keymap(),
-            comment_keys: comment_keymap(),
+            comment_keys: review_comment_keymap(),
             operator_keys: operator_keymap(),
             colors: Default::default(),
             colors_rx: None,
@@ -558,11 +558,11 @@ impl TextView {
             Action::StartCharacterSelection => self.start_selection(SelectionKind::Character),
             Action::StartLineSelection => self.start_selection(SelectionKind::Line),
             Action::CancelSelection => self.selection = None,
-            Action::Comment => self.start_comment(),
-            Action::NextComment => self.step_comment(count),
-            Action::PrevComment => self.step_comment(-count),
-            Action::SaveComment => return self.save_comment(),
-            Action::DiscardComment => {
+            Action::ReviewComment => self.start_comment(),
+            Action::NextReviewComment => self.step_comment(count),
+            Action::PrevReviewComment => self.step_comment(-count),
+            Action::SaveReviewComment => return self.save_comment(),
+            Action::DiscardReviewComment => {
                 self.draft = None;
                 self.editing = None;
                 self.mode = Mode::Normal;
@@ -1530,8 +1530,8 @@ fn comment_buttons(ui: &mut egui::Ui, rect: Rect) -> Option<Action> {
     let button = |text| egui::Button::new(text).sense(Sense::CLICK);
     let comment = ui.add(button("Comment")).on_hover_text("Enter");
     let cancel = ui.add(button("Cancel")).on_hover_text("Escape");
-    let comment = comment.clicked().then_some(Action::SaveComment);
-    comment.or(cancel.clicked().then_some(Action::DiscardComment))
+    let comment = comment.clicked().then_some(Action::SaveReviewComment);
+    comment.or(cancel.clicked().then_some(Action::DiscardReviewComment))
 }
 
 /// Shortens `label` to fit `width`, keeping its filename when possible.
