@@ -1,6 +1,7 @@
 //! Finding text in a buffer.
 
 use diph_core::{Buffer, Position};
+use itertools::Either;
 
 use crate::word::{CharKind, char_kind, inner_word_range};
 
@@ -54,8 +55,9 @@ pub(crate) fn word_pattern(line: &str, column: usize) -> Option<(usize, Pattern)
 
 /// The start of the `count`th match of `pattern` in `buffer` after `from`
 /// in `direction`, wrapping around at the buffer's ends. A match starting
-/// at `from` comes last, after wrapping. None when `pattern` has no match
-/// or `count` is 0.
+/// at `from` comes last, after wrapping. Matches on a line don't overlap:
+/// each starts after the end of the one before it. None when `pattern` has
+/// no match or `count` is 0.
 pub(crate) fn find(
     buffer: &Buffer,
     from: Position,
@@ -63,50 +65,69 @@ pub(crate) fn find(
     direction: Direction,
     count: usize,
 ) -> Option<Position> {
-    let matches: Vec<Position> = buffer
-        .lines()
-        .iter()
-        .enumerate()
-        .flat_map(|(line, text)| {
-            line_matches(text, pattern).map(move |column| Position { line, column })
-        })
-        .collect();
-    let steps = count.checked_sub(1)? % matches.len().max(1);
+    let steps = count.checked_sub(1)?;
+    let lines = buffer.lines().iter().enumerate();
+    let matches = match direction {
+        Direction::Forward => Either::Left(
+            positions(lines.clone().skip(from.line), pattern, direction)
+                .filter(move |&found| found > from)
+                .chain(
+                    positions(lines.take(from.line + 1), pattern, direction)
+                        .filter(move |&found| found <= from),
+                ),
+        ),
+        Direction::Backward => Either::Right(
+            positions(lines.clone().take(from.line + 1).rev(), pattern, direction)
+                .filter(move |&found| found < from)
+                .chain(
+                    positions(lines.skip(from.line).rev(), pattern, direction)
+                        .filter(move |&found| found >= from),
+                ),
+        ),
+    };
+    matches.cycle().nth(steps)
+}
+
+/// The starts of the matches of `pattern` on `lines`, each a line's index
+/// and text, in `direction` along each line.
+fn positions<'a>(
+    lines: impl Iterator<Item = (usize, &'a String)> + Clone + 'a,
+    pattern: &'a Pattern,
+    direction: Direction,
+) -> impl Iterator<Item = Position> + Clone + 'a {
+    lines.flat_map(move |(line, text)| {
+        line_matches(text, pattern, direction).map(move |column| Position { line, column })
+    })
+}
+
+/// The columns where matches of `pattern` start on `line`, in `direction`.
+fn line_matches<'a>(
+    line: &'a str,
+    pattern: &'a Pattern,
+    direction: Direction,
+) -> impl Iterator<Item = usize> + Clone + 'a {
+    let columns = line
+        .match_indices(pattern.text.as_str())
+        .map(|(byte, _)| byte)
+        .filter(move |&byte| !pattern.whole_word || is_whole_word_at(line, byte, &pattern.text))
+        .scan((0, 0), move |(seen, column), byte| {
+            *column += line.get(*seen..byte)?.chars().count();
+            *seen = byte;
+            Some(*column)
+        });
     match direction {
-        Direction::Forward => {
-            let (before, after) = matches.split_at(matches.partition_point(|&m| m <= from));
-            after.iter().chain(before).nth(steps).copied()
-        }
-        Direction::Backward => {
-            let (before, after) = matches.split_at(matches.partition_point(|&m| m < from));
-            before
-                .iter()
-                .rev()
-                .chain(after.iter().rev())
-                .nth(steps)
-                .copied()
-        }
+        Direction::Forward => Either::Left(columns),
+        Direction::Backward => Either::Right(columns.collect::<Vec<_>>().into_iter().rev()),
     }
 }
 
-/// The columns where matches of `pattern` start on `line`, including
-/// matches that overlap.
-fn line_matches<'a>(line: &'a str, pattern: &'a Pattern) -> impl Iterator<Item = usize> + 'a {
-    line.char_indices()
-        .enumerate()
-        .filter(|&(_, (byte, _))| is_match_at(line, byte, pattern))
-        .map(|(column, _)| column)
-}
-
-/// Whether a match of `pattern` starts at byte `byte` of `line`.
-fn is_match_at(line: &str, byte: usize, pattern: &Pattern) -> bool {
-    let (before, rest) = line.split_at(byte);
-    let Some(after) = rest.strip_prefix(&pattern.text) else {
-        return false;
-    };
+/// Whether `text` at byte `byte` of `line` has no keyword character just
+/// before or after it.
+fn is_whole_word_at(line: &str, byte: usize, text: &str) -> bool {
     let is_keyword = |c: Option<char>| c.is_some_and(|c| char_kind(c) == CharKind::Keyword);
-    !pattern.whole_word
-        || !(is_keyword(before.chars().next_back()) || is_keyword(after.chars().next()))
+    let (before, rest) = line.split_at(byte);
+    let after = rest.get(text.len()..).unwrap_or_default();
+    !(is_keyword(before.chars().next_back()) || is_keyword(after.chars().next()))
 }
 
 #[cfg(test)]
@@ -125,10 +146,6 @@ mod tests {
             text: text.to_owned(),
             whole_word: false,
         }
-    }
-
-    fn at(line: usize, column: usize) -> Position {
-        Position { line, column }
     }
 
     #[yare::parameterized(
@@ -153,48 +170,68 @@ mod tests {
     }
 
     #[yare::parameterized(
-        skips_a_match_inside_a_word = { at(0, 0), word("foo"), Direction::Forward, 1, Some(at(1, 7)) },
-        substring_matches_inside_a_word = { at(0, 0), anywhere("foo"), Direction::Forward, 1, Some(at(1, 0)) },
-        count_skips_matches = { at(0, 0), word("foo"), Direction::Forward, 2, Some(at(2, 2)) },
-        forward_wraps_to_the_start = { at(2, 2), word("foo"), Direction::Forward, 1, Some(at(0, 0)) },
-        a_match_at_from_comes_last = { at(0, 0), word("foo"), Direction::Forward, 3, Some(at(0, 0)) },
-        a_count_past_the_matches_wraps_again = { at(0, 0), word("foo"), Direction::Forward, 4, Some(at(1, 7)) },
-        from_inside_a_match_skips_it = { at(1, 8), word("foo"), Direction::Forward, 1, Some(at(2, 2)) },
-        previous_match = { at(2, 2), word("foo"), Direction::Backward, 1, Some(at(1, 7)) },
-        backward_wraps_to_the_end = { at(0, 0), word("foo"), Direction::Backward, 1, Some(at(2, 2)) },
-        backward_from_inside_a_match_finds_it = { at(1, 8), word("foo"), Direction::Backward, 1, Some(at(1, 7)) },
-        count_zero = { at(0, 0), word("foo"), Direction::Forward, 0, None },
-        no_match = { at(0, 0), word("baz"), Direction::Forward, 1, None },
-        punctuation_on_both_sides_is_a_word_boundary = { at(0, 0), word("b"), Direction::Forward, 1, Some(at(2, 7)) },
-        columns_count_characters = { at(2, 0), word("foo"), Direction::Forward, 1, Some(at(2, 2)) },
+        skips_a_match_inside_a_word = { (0, 0), word("foo"), Direction::Forward, 1, Some((1, 7)) },
+        substring_matches_inside_a_word = { (0, 0), anywhere("foo"), Direction::Forward, 1, Some((1, 0)) },
+        count_skips_matches = { (0, 0), word("foo"), Direction::Forward, 2, Some((2, 3)) },
+        forward_wraps_to_the_start = { (2, 3), word("foo"), Direction::Forward, 1, Some((0, 0)) },
+        a_match_at_from_comes_last = { (0, 0), word("foo"), Direction::Forward, 3, Some((0, 0)) },
+        a_count_past_the_matches_wraps_again = { (0, 0), word("foo"), Direction::Forward, 4, Some((1, 7)) },
+        from_inside_a_match_skips_it = { (1, 8), word("foo"), Direction::Forward, 1, Some((2, 3)) },
+        previous_match = { (2, 3), word("foo"), Direction::Backward, 1, Some((1, 7)) },
+        backward_wraps_to_the_end = { (0, 0), word("foo"), Direction::Backward, 1, Some((2, 3)) },
+        backward_from_inside_a_match_finds_its_start = { (1, 8), word("foo"), Direction::Backward, 1, Some((1, 7)) },
+        count_zero = { (0, 0), word("foo"), Direction::Forward, 0, None },
+        no_match = { (0, 0), word("baz"), Direction::Forward, 1, None },
+        punctuation_on_both_sides_is_a_word_boundary = { (0, 0), word("b"), Direction::Forward, 1, Some((2, 8)) },
+        columns_count_characters = { (2, 0), word("foo"), Direction::Forward, 1, Some((2, 3)) },
+        backward_columns_count_characters = { (2, 9), word("foo"), Direction::Backward, 1, Some((2, 3)) },
     )]
     fn find_moves_to_the_counted_match(
-        from: Position,
+        from: (usize, usize),
         pattern: Pattern,
         direction: Direction,
         count: usize,
-        expected: Option<Position>,
+        expected: Option<(usize, usize)>,
     ) {
-        let buffer = Buffer::new("foo bar\nfoobar foo\né foo (b)\n");
-        assert_eq!(find(&buffer, from, &pattern, direction, count), expected);
+        let buffer = Buffer::new("foo bar\nfoobar foo\néé foo (b)\n");
+        let (line, column) = from;
+        let from = Position { line, column };
+        let found = find(&buffer, from, &pattern, direction, count);
+        assert_eq!(
+            found,
+            expected.map(|(line, column)| Position { line, column })
+        );
     }
 
-    #[test]
-    fn find_takes_overlapping_matches() {
-        let buffer = Buffer::new("aaa\n");
-        let found = find(&buffer, at(0, 0), &anywhere("aa"), Direction::Forward, 1);
-        assert_eq!(found, Some(at(0, 1)));
+    #[yare::parameterized(
+        forward_from_a_match_starts_after_its_end = { 0, Direction::Forward, 2 },
+        forward_from_inside_a_match = { 1, Direction::Forward, 2 },
+        forward_from_the_second_match = { 2, Direction::Forward, 4 },
+        backward_from_a_match = { 4, Direction::Backward, 2 },
+        backward_from_inside_a_match = { 5, Direction::Backward, 4 },
+    )]
+    fn find_skips_overlapping_matches(column: usize, direction: Direction, expected: usize) {
+        let buffer = Buffer::new("aaaaaa\n");
+        let found = find(
+            &buffer,
+            Position { line: 0, column },
+            &anywhere("aa"),
+            direction,
+            1,
+        );
+        assert_eq!(
+            found,
+            Some(Position {
+                line: 0,
+                column: expected
+            })
+        );
     }
 
     #[test]
     fn find_in_an_empty_buffer_has_no_match() {
-        let found = find(
-            &Buffer::new(""),
-            at(0, 0),
-            &word("foo"),
-            Direction::Forward,
-            1,
-        );
+        let from = Position { line: 0, column: 0 };
+        let found = find(&Buffer::new(""), from, &word("foo"), Direction::Forward, 1);
         assert_eq!(found, None);
     }
 }
