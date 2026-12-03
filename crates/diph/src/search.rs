@@ -34,10 +34,9 @@ pub(crate) struct Search {
     pub(crate) direction: Direction,
 }
 
-/// A pattern for the word under or after `column` on `line`, with the
-/// column the word starts at: the keyword there, matched as a whole word,
-/// or else the run of punctuation there, matched anywhere. None when the
-/// line has neither from `column` on.
+/// A pattern, and it's starting column, for the word under or after `column` on `line`.
+/// Searches first for the next Keyword, then falls back to trailing Punctuation.
+/// Returns None if no text on line after cursor.
 pub(crate) fn word_pattern(line: &str, column: usize) -> Option<(usize, Pattern)> {
     let chars: Vec<char> = line.chars().collect();
     let after = chars.get(column..)?;
@@ -53,9 +52,8 @@ pub(crate) fn word_pattern(line: &str, column: usize) -> Option<(usize, Pattern)
 }
 
 /// The start of the `count`th match of `pattern` in `buffer` after `from`
-/// in `direction`, wrapping around at the buffer's ends. A match starting
-/// at `from` comes last, after wrapping. None when `pattern` has no match
-/// or `count` is 0.
+/// in `direction`.
+/// Search will wrap around.
 pub(crate) fn find(
     buffer: &Buffer,
     from: Position,
