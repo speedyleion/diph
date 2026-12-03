@@ -895,7 +895,6 @@ impl TextView {
         });
     }
 
-    /// Sets the mark `letter` on `side` to `position` and rebuilds the diff.
     /// Searches the cursor's side for the word at or after the cursor, and
     /// moves to its `count`th match in `direction` from the word's start.
     fn search_word(&mut self, direction: Direction, count: usize) {
@@ -929,6 +928,7 @@ impl TextView {
         }
     }
 
+    /// Sets the mark `letter` on `side` to `position` and rebuilds the diff.
     pub(crate) fn set_mark(&mut self, side: usize, letter: char, position: Position) {
         self.marks[side].insert(letter, position);
         self.rebuild_diff();
