@@ -66,7 +66,7 @@ struct ColorsChunk {
 }
 
 /// Which keymap keys go to, as in vim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Mode {
     Normal,
     Insert,
@@ -81,6 +81,8 @@ enum Mode {
         direction: Direction,
         /// The count typed before the prompt was opened.
         count: Option<usize>,
+        /// The text typed into the prompt.
+        query: String,
     },
 }
 
@@ -190,8 +192,6 @@ pub struct TextView {
     histories: [History; 2],
     /// The last search, which `n` and `N` repeat.
     search: Option<Search>,
-    /// The text typed into the search prompt.
-    query: String,
 }
 
 impl TextView {
@@ -233,7 +233,6 @@ impl TextView {
             marks: Default::default(),
             histories: Default::default(),
             search: None,
-            query: String::new(),
         };
         view.reset_diff_state();
         if !view.diff.changes().is_empty() {
@@ -295,7 +294,6 @@ impl TextView {
         self.comment_keys.clear();
         self.operator_keys.clear();
         self.search_keys.clear();
-        self.query.clear();
         self.colors = Default::default();
         self.colors_received = [0; 2];
     }
@@ -347,16 +345,18 @@ impl TextView {
 
     /// What the status bar shows for the mode, if anything.
     pub(crate) fn mode_label(&self) -> Option<Cow<'_, str>> {
-        match self.mode {
+        match &self.mode {
             Mode::Normal | Mode::OperatorPending { .. } => None,
             Mode::Insert => Some("-- INSERT --".into()),
             Mode::Comment => Some("-- COMMENT --".into()),
-            Mode::Search { direction, .. } => {
+            Mode::Search {
+                direction, query, ..
+            } => {
                 let prompt = match direction {
                     Direction::Forward => '/',
                     Direction::Backward => '?',
                 };
-                Some(format!("{prompt}{}", self.query).into())
+                Some(format!("{prompt}{query}").into())
             }
         }
     }
@@ -489,12 +489,14 @@ impl TextView {
             if std::mem::take(&mut self.key_handled) {
                 return Handled::Taken(None);
             }
-            match self.mode {
-                Mode::Insert => self.type_text(text),
-                Mode::Search { .. } => self.query.push_str(text),
-                _ => return Handled::Left,
+            if self.mode == Mode::Insert {
+                self.type_text(text);
+                return Handled::Taken(None);
             }
-            return Handled::Taken(None);
+            if let Mode::Search { query, .. } = &mut self.mode {
+                query.push_str(text);
+                return Handled::Taken(None);
+            }
         }
         Handled::Left
     }
@@ -600,9 +602,6 @@ impl TextView {
             Action::NormalMode => self.leave_insert(),
             Action::NewLine => self.type_text("\n"),
             Action::Tab => self.type_text("\t"),
-            Action::Backspace if matches!(self.mode, Mode::Search { .. }) => {
-                self.erase_query_char()
-            }
             Action::Backspace => self.backspace(),
             Action::SetMark(letter) => {
                 if let Some((side, position)) = self.cursor_position() {
@@ -646,13 +645,7 @@ impl TextView {
             Action::SearchWord(direction) => self.search_word(direction, raw_count.unwrap_or(1)),
             Action::RepeatSearch => self.repeat_search(false, raw_count.unwrap_or(1)),
             Action::ReverseSearch => self.repeat_search(true, raw_count.unwrap_or(1)),
-            Action::StartSearch(direction) => {
-                self.query.clear();
-                self.mode = Mode::Search {
-                    direction,
-                    count: raw_count,
-                };
-            }
+            Action::StartSearch(direction) => self.start_search(direction, raw_count),
             Action::ConfirmSearch => self.confirm_search(),
             Action::CancelSearch => self.mode = Mode::Normal,
         }
@@ -948,17 +941,31 @@ impl TextView {
         self.repeat_search(false, count);
     }
 
+    /// Opens the search prompt, to search in `direction` for the `count`th
+    /// match.
+    fn start_search(&mut self, direction: Direction, count: Option<usize>) {
+        self.mode = Mode::Search {
+            direction,
+            count,
+            query: String::new(),
+        };
+    }
+
     /// Leaves the prompt and moves to the counted match of its text in its
     /// direction, or of the last search's text when it has none.
     fn confirm_search(&mut self) {
-        let Mode::Search { direction, count } = self.mode else {
+        let Mode::Search {
+            direction,
+            count,
+            query,
+        } = std::mem::replace(&mut self.mode, Mode::Normal)
+        else {
             return;
         };
-        self.mode = Mode::Normal;
-        let pattern = match self.query.is_empty() {
+        let pattern = match query.is_empty() {
             true => self.search.as_ref().map(|search| search.pattern.clone()),
             false => Some(Pattern {
-                text: std::mem::take(&mut self.query),
+                text: query,
                 whole_word: false,
             }),
         };
@@ -967,14 +974,6 @@ impl TextView {
         };
         self.search = Some(Search { pattern, direction });
         self.repeat_search(false, count.unwrap_or(1));
-    }
-
-    /// Erases the prompt's last character, or leaves the prompt when it has
-    /// none.
-    fn erase_query_char(&mut self) {
-        if self.query.pop().is_none() {
-            self.mode = Mode::Normal;
-        }
     }
 
     /// Moves to the `count`th match of the last search on the cursor's side,
@@ -1080,8 +1079,16 @@ impl TextView {
     }
 
     /// Deletes the character before the cursor, or at the start of a line
-    /// joins it to the line above, and moves the cursor back.
+    /// joins it to the line above, and moves the cursor back. In the search
+    /// prompt, erases its last character instead, or leaves the prompt when
+    /// it has none.
     fn backspace(&mut self) {
+        if let Mode::Search { query, .. } = &mut self.mode {
+            if query.pop().is_none() {
+                self.mode = Mode::Normal;
+            }
+            return;
+        }
         let Some(side) = self.cursor_side else {
             return;
         };
