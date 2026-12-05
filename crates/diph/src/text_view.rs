@@ -1,5 +1,6 @@
 //! Side-by-side text diff view.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -24,13 +25,13 @@ use crate::comment::{Comment, CommentRange};
 use crate::cursor::Cursor;
 use crate::keymap::{
     Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, insert_keymap,
-    normal_keymap, operator_keymap, pressed_key, review_comment_keymap,
+    normal_keymap, operator_keymap, pressed_key, review_comment_keymap, search_keymap,
 };
 use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
 };
 use crate::review::ReviewComment;
-use crate::search::{Direction, Search, find, word_pattern};
+use crate::search::{Direction, Pattern, Search, find, word_pattern};
 use crate::selection::{Selection, SelectionKind, SelectionRange};
 use crate::undo::{Change, History, Splice};
 use crate::view_rows::{Gap, ViewRow, ViewRows};
@@ -65,7 +66,7 @@ struct ColorsChunk {
 }
 
 /// Which keymap keys go to, as in vim.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Mode {
     Normal,
     Insert,
@@ -74,6 +75,14 @@ enum Mode {
     OperatorPending {
         operator: Operator,
         count: Option<usize>,
+    },
+    /// Typing the text to search for in the prompt.
+    Search {
+        direction: Direction,
+        /// The count typed before the prompt was opened.
+        count: Option<usize>,
+        /// The text typed into the prompt.
+        query: String,
     },
 }
 
@@ -157,6 +166,7 @@ pub struct TextView {
     insert_keys: Keymap<Action>,
     comment_keys: Keymap<Action>,
     operator_keys: Keymap<Action>,
+    search_keys: Keymap<Action>,
     /// Syntax colors of the left and right side, filled in from the top as
     /// the background highlighter delivers them.
     colors: [SideColors; 2],
@@ -212,6 +222,7 @@ impl TextView {
             insert_keys: insert_keymap(),
             comment_keys: review_comment_keymap(),
             operator_keys: operator_keymap(),
+            search_keys: search_keymap(),
             colors: Default::default(),
             colors_rx: None,
             highlight_runs: Default::default(),
@@ -282,6 +293,7 @@ impl TextView {
         self.insert_keys.clear();
         self.comment_keys.clear();
         self.operator_keys.clear();
+        self.search_keys.clear();
         self.colors = Default::default();
         self.colors_received = [0; 2];
     }
@@ -332,11 +344,20 @@ impl TextView {
     }
 
     /// What the status bar shows for the mode, if anything.
-    pub(crate) fn mode_label(&self) -> Option<&'static str> {
-        match self.mode {
+    pub(crate) fn mode_label(&self) -> Option<Cow<'_, str>> {
+        match &self.mode {
             Mode::Normal | Mode::OperatorPending { .. } => None,
-            Mode::Insert => Some("-- INSERT --"),
-            Mode::Comment => Some("-- COMMENT --"),
+            Mode::Insert => Some("-- INSERT --".into()),
+            Mode::Comment => Some("-- COMMENT --".into()),
+            Mode::Search {
+                direction, query, ..
+            } => {
+                let prompt = match direction {
+                    Direction::Forward => '/',
+                    Direction::Backward => '?',
+                };
+                Some(format!("{prompt}{query}").into())
+            }
         }
     }
 
@@ -450,6 +471,7 @@ impl TextView {
                 Mode::Insert => (None, &mut self.insert_keys),
                 Mode::Comment => (None, &mut self.comment_keys),
                 Mode::OperatorPending { count, .. } => (count, &mut self.operator_keys),
+                Mode::Search { .. } => (None, &mut self.search_keys),
             };
             let pressed = keymap.press(key);
             self.key_handled = pressed.is_some();
@@ -469,6 +491,10 @@ impl TextView {
             }
             if self.mode == Mode::Insert {
                 self.type_text(text);
+                return Handled::Taken(None);
+            }
+            if let Mode::Search { query, .. } = &mut self.mode {
+                query.push_str(text);
                 return Handled::Taken(None);
             }
         }
@@ -619,6 +645,9 @@ impl TextView {
             Action::SearchWord(direction) => self.search_word(direction, raw_count.unwrap_or(1)),
             Action::RepeatSearch => self.repeat_search(false, raw_count.unwrap_or(1)),
             Action::ReverseSearch => self.repeat_search(true, raw_count.unwrap_or(1)),
+            Action::StartSearch(direction) => self.start_search(direction, raw_count),
+            Action::ConfirmSearch => self.confirm_search(),
+            Action::CancelSearch => self.mode = Mode::Normal,
         }
         None
     }
@@ -912,6 +941,41 @@ impl TextView {
         self.repeat_search(false, count);
     }
 
+    /// Opens the search prompt, to search in `direction` for the `count`th
+    /// match.
+    fn start_search(&mut self, direction: Direction, count: Option<usize>) {
+        self.mode = Mode::Search {
+            direction,
+            count,
+            query: String::new(),
+        };
+    }
+
+    /// Leaves the prompt and moves to the counted match of its text in its
+    /// direction, or of the last search's text when it has none.
+    fn confirm_search(&mut self) {
+        let Mode::Search {
+            direction,
+            count,
+            query,
+        } = std::mem::replace(&mut self.mode, Mode::Normal)
+        else {
+            return;
+        };
+        let pattern = match query.is_empty() {
+            true => self.search.as_ref().map(|search| search.pattern.clone()),
+            false => Some(Pattern {
+                text: query,
+                whole_word: false,
+            }),
+        };
+        let Some(pattern) = pattern else {
+            return;
+        };
+        self.search = Some(Search { pattern, direction });
+        self.repeat_search(false, count.unwrap_or(1));
+    }
+
     /// Moves to the `count`th match of the last search on the cursor's side,
     /// in the search's direction or, when `reverse`, the other one.
     fn repeat_search(&mut self, reverse: bool, count: usize) {
@@ -1015,8 +1079,16 @@ impl TextView {
     }
 
     /// Deletes the character before the cursor, or at the start of a line
-    /// joins it to the line above, and moves the cursor back.
+    /// joins it to the line above, and moves the cursor back. In the search
+    /// prompt, erases its last character instead, or leaves the prompt when
+    /// it has none.
     fn backspace(&mut self) {
+        if let Mode::Search { query, .. } = &mut self.mode {
+            if query.pop().is_none() {
+                self.mode = Mode::Normal;
+            }
+            return;
+        }
         let Some(side) = self.cursor_side else {
             return;
         };
@@ -2556,7 +2628,7 @@ mod tests {
             None => (false, name),
         };
         let shift = if shifted
-            || matches!(name, "$" | "^" | "{" | "}" | "*" | "#")
+            || matches!(name, "$" | "^" | "{" | "}" | "*" | "#" | "?")
             || (name.len() == 1 && name != name.to_lowercase())
         {
             Modifiers::SHIFT
@@ -2943,10 +3015,13 @@ mod tests {
         comment_after_r = { "r", Some("-- COMMENT --") },
         none_after_escape = { "i Escape", None },
         none_before_i = { "", None },
+        slash_shows_the_typed_query = { "/ f o", Some("/fo") },
+        question_mark_shows_the_typed_query = { "? x", Some("?x") },
+        none_after_a_search = { "/ f Enter", None },
     )]
     fn mode_label_is_exposed_to_the_app(keys: &str, label: Option<&str>) {
         let harness = typed_in_unchanged_file(keys);
-        assert_eq!(harness.state().mode_label(), label);
+        assert_eq!(harness.state().mode_label().as_deref(), label);
     }
 
     #[yare::parameterized(
@@ -4307,6 +4382,21 @@ mod tests {
         shift_n_reverses_hash = { "# N", 0, 0 },
         a_count_before_n_skips_matches = { "* 2 n", 0, 0 },
         n_without_a_search_stays = { "l n", 0, 1 },
+        slash_matches_inside_words = { "/ f o o Enter", 1, 0 },
+        question_mark_searches_backward = { "? f o o Enter", 2, 4 },
+        a_count_before_slash_skips_matches = { "2 / f o o Enter", 1, 7 },
+        n_repeats_slash = { "/ f o o Enter n", 1, 7 },
+        shift_n_reverses_slash = { "/ f o o Enter n N", 1, 0 },
+        n_repeats_question_mark_backward = { "? f o o Enter n", 1, 7 },
+        keys_in_the_prompt_are_typed = { "/ j j Enter", 0, 0 },
+        a_query_without_a_match_stays = { "l / z z Enter", 0, 1 },
+        escape_leaves_the_prompt_without_searching = { "/ f o o Escape n", 0, 0 },
+        escape_returns_to_normal_mode = { "/ f Escape j", 1, 0 },
+        backspace_erases_typed_text = { "/ f o x Backspace o Enter", 1, 0 },
+        backspace_on_an_empty_prompt_leaves_it = { "/ Backspace j", 1, 0 },
+        an_empty_slash_repeats_the_last_search = { "* / Enter", 2, 4 },
+        an_empty_question_mark_repeats_the_last_search_backward = { "* * ? Enter", 1, 7 },
+        an_empty_prompt_without_a_search_returns_to_normal_mode = { "l / Enter j", 1, 1 },
     )]
     fn search_keys_move_to_matches(keys: &str, line: usize, column: usize) {
         let text = "foo bar\nfoobar foo\nbar foo\n";

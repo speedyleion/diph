@@ -121,6 +121,12 @@ pub(crate) enum Action {
     RepeatSearch,
     /// Repeats the last search in the other direction.
     ReverseSearch,
+    /// Opens the search prompt, to search in `Direction`.
+    StartSearch(Direction),
+    /// Searches for the prompt's text, or repeats the last search when it
+    /// has none.
+    ConfirmSearch,
+    CancelSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -268,6 +274,14 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             ),
             (vec![key(Key::N)], Action::RepeatSearch),
             (vec![shift(Key::N)], Action::ReverseSearch),
+            (
+                vec![key(Key::Slash)],
+                Action::StartSearch(Direction::Forward),
+            ),
+            (
+                vec![shift(Key::Questionmark)],
+                Action::StartSearch(Direction::Backward),
+            ),
         ]
         .into_iter()
         .chain(mark_bindings),
@@ -385,6 +399,15 @@ pub(crate) fn review_comment_keymap() -> Keymap<Action> {
     Keymap::new([
         (vec![key(Key::Enter)], Action::SaveReviewComment),
         (vec![key(Key::Escape)], Action::DiscardReviewComment),
+    ])
+}
+
+pub(crate) fn search_keymap() -> Keymap<Action> {
+    let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
+    Keymap::new([
+        (vec![key(Key::Enter)], Action::ConfirmSearch),
+        (vec![key(Key::Escape)], Action::CancelSearch),
+        (vec![key(Key::Backspace)], Action::Backspace),
     ])
 }
 
