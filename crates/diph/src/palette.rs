@@ -14,6 +14,9 @@ pub const ANCHOR_MARK: Color32 = Color32::from_rgb(0x2a, 0xb0, 0xb0);
 /// Gutter mark of an unpaired anchor line (mark only on this side).
 pub const UNPAIRED_ANCHOR_MARK: Color32 = Color32::from_rgb(0x2a, 0x70, 0x70);
 
+/// The tint of search matches' background.
+const SEARCH_MATCH_TINT: Color32 = Color32::from_rgb(0xd8, 0xb0, 0x30);
+
 /// The colors the view paints with.
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -35,6 +38,8 @@ pub struct Palette {
     pub changed: Color32,
     /// Background of the words that differ within a changed line.
     pub changed_word: Color32,
+    /// Background of the matches of the last search.
+    pub search_match: Color32,
     /// Change map cover over the rows in view.
     pub in_view_cover: Color32,
 }
@@ -61,6 +66,7 @@ impl Palette {
             one_sided: background.lerp_to_gamma(ONE_SIDED_MARK, 0.3),
             changed: background.lerp_to_gamma(CHANGED_MARK, 0.3),
             changed_word: background.lerp_to_gamma(CHANGED_MARK, 0.6),
+            search_match: background.lerp_to_gamma(SEARCH_MATCH_TINT, 0.5),
             in_view_cover: Color32::from_rgba_unmultiplied(r, g, b, 24),
         }
     }
