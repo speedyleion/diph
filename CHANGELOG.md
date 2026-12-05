@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `/` and `?` to search forward and backward for typed text.
+- Matches of the last search are highlighted until `Escape`.
 
 ## [0.1.9] - 2026-11-29
 
