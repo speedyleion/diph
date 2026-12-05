@@ -65,7 +65,7 @@ pub(crate) fn find(
 ) -> Option<Position> {
     let steps = count.checked_sub(1)?;
     let lines = buffer.lines().iter().enumerate();
-    let mut matches = match direction {
+    let matches = match direction {
         Direction::Forward => Either::Left(
             positions(lines.clone().skip(from.line), pattern, direction)
                 .filter(move |&found| found > from)
@@ -83,13 +83,10 @@ pub(crate) fn find(
                 ),
         ),
     };
-    // Counts the matches on the first pass, so a count past them wraps
-    // with one more partial pass instead of a pass per lap.
-    let mut seen = 0;
-    if let Some(found) = matches.clone().inspect(|_| seen += 1).nth(steps) {
-        return Some(found);
-    }
-    matches.nth(steps.checked_rem(seen)?)
+    // Keeps up to `count` matches from one pass: the last is the answer,
+    // or, with fewer, they are every match to wrap around in.
+    let found: Vec<Position> = matches.take(count).collect();
+    found.get(steps.checked_rem(found.len())?).copied()
 }
 
 /// The starts of the matches of `pattern` on `lines`, each a line's index
