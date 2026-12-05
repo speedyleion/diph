@@ -21,6 +21,7 @@ The full list of keys, grouped by mode, is in
 [docs/SELECTIONS.md](docs/SELECTIONS.md),
 [docs/REVIEWS.md](docs/REVIEWS.md),
 [docs/MARKS.md](docs/MARKS.md),
+[docs/SEARCH.md](docs/SEARCH.md),
 [docs/INSERT.md](docs/INSERT.md),
 and [docs/FILES.md](docs/FILES.md).
 

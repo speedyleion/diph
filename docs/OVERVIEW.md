@@ -12,6 +12,7 @@ diph has three modes, each shown in the status bar: **normal** (no label),
 - [Editing](EDITING.md)
 - [Undo](UNDO.md)
 - [Marks](MARKS.md)
+- [Search](SEARCH.md)
 - [Selections](SELECTIONS.md)
 - [Reviews](REVIEWS.md)
 - [Insert mode](INSERT.md)

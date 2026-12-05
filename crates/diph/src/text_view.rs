@@ -30,6 +30,7 @@ use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
 };
 use crate::review::ReviewComment;
+use crate::search::{Direction, Search, find, word_pattern};
 use crate::selection::{Selection, SelectionKind, SelectionRange};
 use crate::undo::{Change, History, Splice};
 use crate::view_rows::{Gap, ViewRow, ViewRows};
@@ -179,6 +180,8 @@ pub struct TextView {
     marks: [HashMap<char, Position>; 2],
     /// The changes made to the left and right side.
     histories: [History; 2],
+    /// The last search, which `n` and `N` repeat.
+    search: Option<Search>,
 }
 
 impl TextView {
@@ -218,6 +221,7 @@ impl TextView {
             theme: Arc::new(theme),
             marks: Default::default(),
             histories: Default::default(),
+            search: None,
         };
         view.reset_diff_state();
         if !view.diff.changes().is_empty() {
@@ -612,6 +616,9 @@ impl TextView {
             Action::CancelOperator => {}
             Action::Undo => self.undo(raw_count.unwrap_or(1)),
             Action::Redo => self.redo(raw_count.unwrap_or(1)),
+            Action::SearchWord(direction) => self.search_word(direction, raw_count.unwrap_or(1)),
+            Action::RepeatSearch => self.repeat_search(false, raw_count.unwrap_or(1)),
+            Action::ReverseSearch => self.repeat_search(true, raw_count.unwrap_or(1)),
         }
         None
     }
@@ -886,6 +893,39 @@ impl TextView {
             }
             false => c.set(b, position),
         });
+    }
+
+    /// Searches the cursor's side for the word at or after the cursor, and
+    /// moves to its `count`th match in `direction` from the word's start.
+    fn search_word(&mut self, direction: Direction, count: usize) {
+        let Some((side, position)) = self.cursor_position() else {
+            return;
+        };
+        let line = self.diff.buffers()[side].lines().get(position.line);
+        let Some((column, pattern)) = line.and_then(|line| word_pattern(line, position.column))
+        else {
+            return;
+        };
+        self.cursor
+            .set(&self.diff.buffers()[side], Position { column, ..position });
+        self.search = Some(Search { pattern, direction });
+        self.repeat_search(false, count);
+    }
+
+    /// Moves to the `count`th match of the last search on the cursor's side,
+    /// in the search's direction or, when `reverse`, the other one.
+    fn repeat_search(&mut self, reverse: bool, count: usize) {
+        let (Some(search), Some((side, position))) = (&self.search, self.cursor_position()) else {
+            return;
+        };
+        let direction = match reverse {
+            true => search.direction.reversed(),
+            false => search.direction,
+        };
+        let buffer = &self.diff.buffers()[side];
+        if let Some(found) = find(buffer, position, &search.pattern, direction, count) {
+            self.move_cursor(|cursor, buffer| cursor.set(buffer, found));
+        }
     }
 
     /// Sets the mark `letter` on `side` to `position` and rebuilds the diff.
@@ -2516,7 +2556,7 @@ mod tests {
             None => (false, name),
         };
         let shift = if shifted
-            || matches!(name, "$" | "^" | "{" | "}")
+            || matches!(name, "$" | "^" | "{" | "}" | "*" | "#")
             || (name.len() == 1 && name != name.to_lowercase())
         {
             Modifiers::SHIFT
@@ -2526,6 +2566,8 @@ mod tests {
         let key = match name {
             "$" => Some(Key::Num4),
             "^" => Some(Key::Num6),
+            "*" => Some(Key::Num8),
+            "#" => Some(Key::Num3),
             "'" => Some(Key::Quote),
             "`" => Some(Key::Backtick),
             _ => Key::from_name(&name.to_uppercase()).or(Key::from_name(name)),
@@ -4248,5 +4290,41 @@ mod tests {
         harness.state_mut().reload(diff);
         press(&mut harness, "u");
         assert_eq!(harness.state().diff.buffers()[1].text(), text);
+    }
+
+    #[yare::parameterized(
+        star_goes_to_the_next_whole_word = { "*", 1, 7 },
+        star_again_goes_further = { "* *", 2, 4 },
+        star_wraps_to_the_start = { "* * *", 0, 0 },
+        a_count_before_star_skips_matches = { "2 *", 2, 4 },
+        star_in_a_word_skips_that_word = { "l *", 1, 7 },
+        star_on_another_word_searches_for_it = { "w *", 2, 0 },
+        hash_wraps_to_the_last_match = { "#", 2, 4 },
+        hash_in_a_word_skips_that_word = { "l #", 2, 4 },
+        n_repeats_star = { "* n", 2, 4 },
+        shift_n_reverses_star = { "* * N", 1, 7 },
+        n_repeats_hash_backward = { "# n", 1, 7 },
+        shift_n_reverses_hash = { "# N", 0, 0 },
+        a_count_before_n_skips_matches = { "* 2 n", 0, 0 },
+        n_without_a_search_stays = { "l n", 0, 1 },
+    )]
+    fn search_keys_move_to_matches(keys: &str, line: usize, column: usize) {
+        let text = "foo bar\nfoobar foo\nbar foo\n";
+        let diff = SideBySide::new([Buffer::new(text), Buffer::new(text)]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, keys);
+        let cursor = harness.state().cursor_position();
+        assert_eq!(cursor, Some((1, Position { line, column })));
+    }
+
+    #[test]
+    fn star_searches_only_the_cursors_side() {
+        let diff = SideBySide::new([Buffer::new("foo x\nfoo\n"), Buffer::new("foo y\nbar\n")]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, "*");
+        let cursor = harness.state().cursor_position();
+        assert_eq!(cursor, Some((1, Position { line: 0, column: 0 })));
     }
 }

@@ -2,6 +2,8 @@
 
 use eframe::egui::{Event, Key, KeyboardShortcut, Modifiers};
 
+use crate::search::Direction;
+
 #[cfg(target_os = "macos")]
 #[path = "keymap/macos.rs"]
 mod platform;
@@ -113,6 +115,12 @@ pub(crate) enum Action {
     Undo,
     /// Redoes the last undone change to the cursor's side.
     Redo,
+    /// Searches the cursor's side for the word at the cursor.
+    SearchWord(Direction),
+    /// Repeats the last search in its direction.
+    RepeatSearch,
+    /// Repeats the last search in the other direction.
+    ReverseSearch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +258,16 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![undo_shortcut()], Action::Undo),
             (vec![ctrl(Key::R)], Action::Redo),
             (vec![redo_shortcut()], Action::Redo),
+            (
+                vec![shift(Key::Num8)],
+                Action::SearchWord(Direction::Forward),
+            ),
+            (
+                vec![shift(Key::Num3)],
+                Action::SearchWord(Direction::Backward),
+            ),
+            (vec![key(Key::N)], Action::RepeatSearch),
+            (vec![shift(Key::N)], Action::ReverseSearch),
         ]
         .into_iter()
         .chain(mark_bindings),

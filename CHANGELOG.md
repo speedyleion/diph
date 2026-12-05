@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Undo and redo: `u` and `ctrl+r` to undo and redo edits.
 - Edit menu with Undo and Redo, on `ctrl+z` and `ctrl+shift+z` (`cmd` on
   macOS).
+- `*` and `#` to search for the word under the cursor, and `n` and `N` to
+  repeat the search.
 
 ### Changed
 
