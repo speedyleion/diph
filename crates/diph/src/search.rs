@@ -65,7 +65,7 @@ pub(crate) fn find(
 ) -> Option<Position> {
     let steps = count.checked_sub(1)?;
     let lines = buffer.lines().iter().enumerate();
-    let matches = match direction {
+    let mut matches = match direction {
         Direction::Forward => Either::Left(
             positions(lines.clone().skip(from.line), pattern, direction)
                 .filter(move |&found| found > from)
@@ -83,7 +83,13 @@ pub(crate) fn find(
                 ),
         ),
     };
-    matches.cycle().nth(steps)
+    // Counts the matches on the first pass, so a count past them wraps
+    // with one more partial pass instead of a pass per lap.
+    let mut seen = 0;
+    if let Some(found) = matches.clone().inspect(|_| seen += 1).nth(steps) {
+        return Some(found);
+    }
+    matches.nth(steps.checked_rem(seen)?)
 }
 
 /// The starts of the matches of `pattern` on `lines`, each a line's index
@@ -174,6 +180,8 @@ mod tests {
         forward_wraps_to_the_start = { (2, 3), word("foo"), Direction::Forward, 1, Some((0, 0)) },
         a_match_at_from_comes_last = { (0, 0), word("foo"), Direction::Forward, 3, Some((0, 0)) },
         a_count_past_the_matches_wraps_again = { (0, 0), word("foo"), Direction::Forward, 4, Some((1, 7)) },
+        a_count_many_laps_past_the_matches = { (0, 0), word("foo"), Direction::Forward, 8, Some((2, 3)) },
+        backward_count_past_the_matches_wraps_again = { (0, 0), word("foo"), Direction::Backward, 5, Some((1, 7)) },
         from_inside_a_match_skips_it = { (1, 8), word("foo"), Direction::Forward, 1, Some((2, 3)) },
         previous_match = { (2, 3), word("foo"), Direction::Backward, 1, Some((1, 7)) },
         backward_wraps_to_the_end = { (0, 0), word("foo"), Direction::Backward, 1, Some((2, 3)) },
