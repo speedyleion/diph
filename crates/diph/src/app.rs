@@ -145,7 +145,7 @@ impl eframe::App for App {
             .show_header(ui, [&self.files[0].label, &self.files[1].label]);
         show_status(
             ui,
-            self.view.mode_label(),
+            self.view.mode_label().as_deref(),
             self.save_message.as_deref(),
             startup_time,
             self.review.as_deref(),

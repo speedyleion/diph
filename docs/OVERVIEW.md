@@ -4,8 +4,9 @@ diph is a tool for comparing two text files.
 
 It uses a vim like interface for interacting with the two files.
 
-diph has three modes, each shown in the status bar: **normal** (no label),
-**insert** (`-- INSERT --`), and **comment** (`-- COMMENT --`).
+diph has four modes, each shown in the status bar: **normal** (no label),
+**insert** (`-- INSERT --`), **comment** (`-- COMMENT --`), and **search**
+(`/` or `?` and the text typed so far).
 
 - [Motions](MOTIONS.md)
 - [Changes](CHANGES.md)
