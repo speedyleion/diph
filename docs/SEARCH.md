@@ -24,4 +24,4 @@ repeats the last search in the prompt's direction. Escape, or Backspace
 with no text, closes the prompt without searching.
 
 Each search highlights its matches in the side with the cursor. `Escape` in
-normal mode stops highlighting them, until the next search or `n` or `N`.
+normal mode stops highlighting them, until the next search.

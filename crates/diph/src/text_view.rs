@@ -1891,7 +1891,7 @@ impl RowLayout {
             let active = cursor
                 .filter(|(cursor_side, _)| *cursor_side == side)
                 .map(|(_, p)| p);
-            let search = search.filter(|_| active.is_some());
+            let search = active.and(search);
             let (pos, galley) = self.paint_half(
                 ui,
                 HalfLine {
