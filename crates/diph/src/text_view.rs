@@ -31,7 +31,7 @@ use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
 };
 use crate::review::ReviewComment;
-use crate::search::{Direction, Pattern, Search, find, word_pattern};
+use crate::search::{Direction, Pattern, Search, find, match_ranges, word_pattern};
 use crate::selection::{Selection, SelectionKind, SelectionRange};
 use crate::undo::{Change, History, Splice};
 use crate::view_rows::{Gap, ViewRow, ViewRows};
@@ -192,6 +192,8 @@ pub struct TextView {
     histories: [History; 2],
     /// The last search, which `n` and `N` repeat.
     search: Option<Search>,
+    /// Whether the matches of the last search are highlighted.
+    highlight_matches: bool,
 }
 
 impl TextView {
@@ -233,6 +235,7 @@ impl TextView {
             marks: Default::default(),
             histories: Default::default(),
             search: None,
+            highlight_matches: false,
         };
         view.reset_diff_state();
         if !view.diff.changes().is_empty() {
@@ -587,7 +590,7 @@ impl TextView {
             }
             Action::StartCharacterSelection => self.start_selection(SelectionKind::Character),
             Action::StartLineSelection => self.start_selection(SelectionKind::Line),
-            Action::CancelSelection => self.selection = None,
+            Action::CancelSelection => self.cancel_selection(),
             Action::ReviewComment => self.start_comment(),
             Action::NextReviewComment => self.step_comment(count),
             Action::PrevReviewComment => self.step_comment(-count),
@@ -941,6 +944,13 @@ impl TextView {
         self.repeat_search(false, count);
     }
 
+    /// Cancels the selection and stops highlighting the last search's
+    /// matches.
+    fn cancel_selection(&mut self) {
+        self.selection = None;
+        self.highlight_matches = false;
+    }
+
     /// Opens the search prompt, to search in `direction` for the `count`th
     /// match.
     fn start_search(&mut self, direction: Direction, count: Option<usize>) {
@@ -990,6 +1000,7 @@ impl TextView {
         if let Some(found) = find(buffer, position, &search.pattern, direction, count) {
             self.move_cursor(|cursor, buffer| cursor.set(buffer, found));
         }
+        self.highlight_matches = true;
     }
 
     /// Sets the mark `letter` on `side` to `position` and rebuilds the diff.
@@ -1544,6 +1555,11 @@ impl TextView {
             comments,
             paired_anchors: &paired_anchors,
             unpaired_anchors: &unpaired_anchors,
+            search: self
+                .search
+                .as_ref()
+                .filter(|_| self.highlight_matches)
+                .map(|search| &search.pattern),
         };
         let draft = &mut self.draft;
         let mut action = None;
@@ -1807,6 +1823,8 @@ struct HalfLine<'a> {
     background: Option<Color32>,
     selection: Option<Selection>,
     active: Option<Position>,
+    /// The pattern whose matches are highlighted on the line.
+    search: Option<&'a Pattern>,
     /// Whether a comment is on the line.
     commented: bool,
     /// The gutter color for an anchor mark on this line, if any.
@@ -1824,6 +1842,8 @@ struct Marks<'a> {
     /// on both sides) use [`ANCHOR_MARK`]; unpaired use [`UNPAIRED_ANCHOR_MARK`].
     paired_anchors: &'a [HashSet<usize>; 2],
     unpaired_anchors: &'a [HashSet<usize>; 2],
+    /// The pattern whose matches are highlighted on the cursor's side.
+    search: Option<&'a Pattern>,
 }
 
 impl RowLayout {
@@ -1845,6 +1865,7 @@ impl RowLayout {
             comments,
             paired_anchors,
             unpaired_anchors,
+            search,
         } = marks;
         let size = vec2(ui.available_width(), self.row_height);
         let (rect, response) = ui.allocate_exact_size(size, Sense::CLICK);
@@ -1870,6 +1891,7 @@ impl RowLayout {
             let active = cursor
                 .filter(|(cursor_side, _)| *cursor_side == side)
                 .map(|(_, p)| p);
+            let search = active.and(search);
             let (pos, galley) = self.paint_half(
                 ui,
                 HalfLine {
@@ -1880,6 +1902,7 @@ impl RowLayout {
                     background,
                     selection,
                     active,
+                    search,
                     commented: comments.iter().any(|c| c.range.is_on(side, line.index)),
                     anchor_mark: if paired_anchors[side].contains(&line.index) {
                         Some(ANCHOR_MARK)
@@ -2041,6 +2064,7 @@ impl RowLayout {
             background,
             selection,
             active,
+            search,
             commented,
             anchor_mark,
         } = half;
@@ -2089,8 +2113,8 @@ impl RowLayout {
                 text,
                 spans,
                 background.unwrap_or(self.palette.background),
-                selection,
-                active,
+                selection.zip(active),
+                search,
             ))
         });
         let pos = pos2(gutter_right - self.scroll_x, mid_y - galley.size().y / 2.0);
@@ -2100,30 +2124,31 @@ impl RowLayout {
         (pos, galley)
     }
 
-    /// Lays out `line`'s `text` with syntax, diff, and selection formatting.
+    /// Lays out `line`'s `text` with syntax, diff, selection, and search
+    /// match formatting.
+    /// `selection` is the selection with the cursor position it extends to.
     fn line_job(
         &self,
         line: &Line,
         text: &str,
         spans: &[Span],
         row_background: Color32,
-        selection: Option<Selection>,
-        active: Option<Position>,
+        selection: Option<(Selection, Position)>,
+        search: Option<&Pattern>,
     ) -> LayoutJob {
-        let selected = selection
-            .zip(active)
-            .and_then(|(selection, active)| selected_bytes(selection, active, line, text));
+        let selected =
+            selection.and_then(|(selection, active)| selected_bytes(selection, active, line, text));
         let color_starts = spans.iter().map(|span| {
             let [r, g, b] = span.rgb;
             (span.range.start, Color32::from_rgb(r, g, b))
         });
-        let background_starts = background_starts(
-            &line.changed_words,
-            selected,
-            self.palette.changed_word,
-            self.selection_background(row_background),
-            self.selection_background(self.palette.changed_word),
-        );
+        let matches = search
+            .into_iter()
+            .flat_map(|pattern| match_ranges(text, pattern));
+        let background_starts =
+            background_starts(&line.changed_words, matches, selected, |covers| {
+                self.covered_background(covers, row_background)
+            });
         let mut job = LayoutJob::default();
         let (mut start, mut color, mut background) = (0, self.palette.text, Color32::TRANSPARENT);
         for event in color_starts.merge_join_by(background_starts, |a, b| a.0.cmp(&b.0)) {
@@ -2140,6 +2165,23 @@ impl RowLayout {
         }
         self.append_piece(&mut job, &text[start..], color, background);
         job
+    }
+
+    /// The background of text with `covers` on a row with `row_background`:
+    /// a search match's over a changed word's, and the selection blended
+    /// over either.
+    fn covered_background(&self, covers: Covers, row_background: Color32) -> Color32 {
+        let background = match covers {
+            Covers { matched: true, .. } => Some(self.palette.search_match),
+            Covers {
+                changed_word: true, ..
+            } => Some(self.palette.changed_word),
+            _ => None,
+        };
+        match covers.selected {
+            true => self.selection_background(background.unwrap_or(row_background)),
+            false => background.unwrap_or(Color32::TRANSPARENT),
+        }
     }
 
     fn selection_background(&self, background: Color32) -> Color32 {
@@ -2161,45 +2203,55 @@ impl RowLayout {
     }
 }
 
+/// What covers a run of a line's text.
+#[derive(Clone, Copy, Default)]
+struct Covers {
+    changed_word: bool,
+    matched: bool,
+    selected: bool,
+}
+
+/// One of the kinds of ranges in [`Covers`].
+#[derive(Clone, Copy)]
+enum Cover {
+    ChangedWord,
+    Match,
+    Selection,
+}
+
+/// The byte offsets where the background of a line's text changes, each with
+/// the `background` of what covers the text from there: its `changed_words`,
+/// search `matches`, and `selection`. Each kind's ranges are in order.
 fn background_starts<'a>(
     changed_words: &'a [Range<usize>],
+    matches: impl Iterator<Item = Range<usize>> + 'a,
     selection: Option<Range<usize>>,
-    changed_word_background: Color32,
-    selected_background: Color32,
-    selected_changed_word_background: Color32,
+    background: impl Fn(Covers) -> Color32 + 'a,
 ) -> impl Iterator<Item = (usize, Color32)> + 'a {
-    let changed_word_starts = changed_words
+    let first = |a: &(usize, Cover, bool), b: &(usize, Cover, bool)| a.0 <= b.0;
+    let changed_words = changed_words
         .iter()
-        .flat_map(|range| [(range.start, true), (range.end, false)]);
-    let selection_starts = selection
-        .into_iter()
-        .flat_map(|range| [(range.start, true), (range.end, false)]);
-    changed_word_starts
-        .merge_join_by(selection_starts, |a, b| a.0.cmp(&b.0))
-        .scan((false, false), move |(changed_word, selected), event| {
-            let position = match event {
-                Left((position, active)) => {
-                    *changed_word = active;
-                    position
-                }
-                Right((position, active)) => {
-                    *selected = active;
-                    position
-                }
-                Both((position, changed_word_active), (_, selected_active)) => {
-                    *changed_word = changed_word_active;
-                    *selected = selected_active;
-                    position
-                }
-            };
-            let background = match (*changed_word, *selected) {
-                (true, true) => selected_changed_word_background,
-                (true, false) => changed_word_background,
-                (false, true) => selected_background,
-                (false, false) => Color32::TRANSPARENT,
-            };
-            Some((position, background))
+        .cloned()
+        .flat_map(edges(Cover::ChangedWord));
+    let matches = matches.flat_map(edges(Cover::Match));
+    let selection = selection.into_iter().flat_map(edges(Cover::Selection));
+    changed_words
+        .merge_by(matches, first)
+        .merge_by(selection, first)
+        .scan(Covers::default(), move |covers, (position, cover, on)| {
+            match cover {
+                Cover::ChangedWord => covers.changed_word = on,
+                Cover::Match => covers.matched = on,
+                Cover::Selection => covers.selected = on,
+            }
+            Some((position, background(*covers)))
         })
+}
+
+/// A function from a range to its start and end, as where `cover` starts
+/// and stops.
+fn edges(cover: Cover) -> impl Fn(Range<usize>) -> [(usize, Cover, bool); 2] {
+    move |range| [(range.start, cover, true), (range.end, cover, false)]
 }
 
 fn selected_bytes(
@@ -3389,8 +3441,8 @@ mod tests {
             "aébc",
             &spans,
             layout.palette.changed,
-            Some(selection),
-            Some(active),
+            Some((selection, active)),
+            None,
         );
         let selected_background = layout.selection_background(layout.palette.changed_word);
         let selected: Vec<_> = job
@@ -3429,8 +3481,8 @@ mod tests {
             "last",
             &[],
             layout.palette.background,
-            Some(selection),
-            Some(active),
+            Some((selection, active)),
+            None,
         );
 
         assert_eq!(selected, Some(0..4));
@@ -3457,14 +3509,11 @@ mod tests {
     fn overlapping_selection_blends_with_changed_word_background() {
         let layout = row_layout();
         let changed_words = std::iter::once(2..6).collect::<Vec<_>>();
-        let backgrounds = background_starts(
-            &changed_words,
-            Some(4..8),
-            layout.palette.changed_word,
-            layout.selection_background(layout.palette.changed),
-            layout.selection_background(layout.palette.changed_word),
-        )
-        .collect::<Vec<_>>();
+        let backgrounds =
+            background_starts(&changed_words, std::iter::empty(), Some(4..8), |covers| {
+                layout.covered_background(covers, layout.palette.changed)
+            })
+            .collect::<Vec<_>>();
 
         assert_eq!(
             backgrounds,
@@ -3480,13 +3529,9 @@ mod tests {
     #[test]
     fn adjacent_changed_word_ranges_keep_their_background() {
         let layout = row_layout();
-        let backgrounds = background_starts(
-            &[1..3, 3..4],
-            None,
-            layout.palette.changed_word,
-            layout.selection_background(layout.palette.changed),
-            layout.selection_background(layout.palette.changed_word),
-        )
+        let backgrounds = background_starts(&[1..3, 3..4], std::iter::empty(), None, |covers| {
+            layout.covered_background(covers, layout.palette.changed)
+        })
         .collect::<Vec<_>>();
 
         assert_eq!(
@@ -3504,14 +3549,11 @@ mod tests {
     fn separate_selection_and_changed_word_ranges_keep_their_backgrounds() {
         let layout = row_layout();
         let changed_words = std::iter::once(1..3).collect::<Vec<_>>();
-        let backgrounds = background_starts(
-            &changed_words,
-            Some(5..7),
-            layout.palette.changed_word,
-            layout.selection_background(layout.palette.changed),
-            layout.selection_background(layout.palette.changed_word),
-        )
-        .collect::<Vec<_>>();
+        let backgrounds =
+            background_starts(&changed_words, std::iter::empty(), Some(5..7), |covers| {
+                layout.covered_background(covers, layout.palette.changed)
+            })
+            .collect::<Vec<_>>();
 
         assert_eq!(
             backgrounds,
@@ -3521,6 +3563,66 @@ mod tests {
                 (5, layout.selection_background(layout.palette.changed)),
                 (7, Color32::TRANSPARENT),
             ]
+        );
+    }
+
+    #[test]
+    fn a_search_match_covers_a_changed_word_and_blends_with_the_selection() {
+        let layout = row_layout();
+        let changed_words = std::iter::once(2..6).collect::<Vec<_>>();
+        let backgrounds = background_starts(
+            &changed_words,
+            std::iter::once(4..8),
+            Some(7..10),
+            |covers| layout.covered_background(covers, layout.palette.changed),
+        )
+        .collect::<Vec<_>>();
+
+        let search_match = layout.palette.search_match;
+        assert_eq!(
+            backgrounds,
+            vec![
+                (2, layout.palette.changed_word),
+                (4, search_match),
+                (6, search_match),
+                (7, layout.selection_background(search_match)),
+                (8, layout.selection_background(layout.palette.changed)),
+                (10, Color32::TRANSPARENT),
+            ]
+        );
+    }
+
+    #[test]
+    fn line_job_highlights_the_search_matches() {
+        let layout = row_layout();
+        let line = Line {
+            index: 0,
+            changed_words: Vec::new(),
+        };
+        let pattern = Pattern {
+            text: "foo".to_owned(),
+            whole_word: true,
+        };
+        let background = layout.palette.background;
+
+        let job = layout.line_job(
+            &line,
+            "é foo foobar foo",
+            &[],
+            background,
+            None,
+            Some(&pattern),
+        );
+
+        let matched: Vec<_> = job
+            .sections
+            .iter()
+            .filter(|section| section.format.background == layout.palette.search_match)
+            .map(|section| section.byte_range.clone())
+            .collect();
+        assert_eq!(
+            matched,
+            vec![ByteIndex(3)..ByteIndex(6), ByteIndex(14)..ByteIndex(17)]
         );
     }
 
@@ -4416,5 +4518,19 @@ mod tests {
         press(&mut harness, "*");
         let cursor = harness.state().cursor_position();
         assert_eq!(cursor, Some((1, Position { line: 0, column: 0 })));
+    }
+
+    #[yare::parameterized(
+        none_before_a_search = { "", false },
+        star_highlights = { "*", true },
+        slash_highlights = { "/ o Enter", true },
+        a_search_without_a_match_highlights = { "/ z z Enter", true },
+        escape_stops_highlighting = { "* Escape", false },
+        n_highlights_again = { "* Escape n", true },
+        a_cancelled_prompt_leaves_highlights_off = { "* Escape / o Escape", false },
+    )]
+    fn search_keys_highlight_matches(keys: &str, highlighted: bool) {
+        let harness = typed_in_unchanged_file(keys);
+        assert_eq!(harness.state().highlight_matches, highlighted);
     }
 }

@@ -1,5 +1,7 @@
 //! Finding text in a buffer.
 
+use std::ops::Range;
+
 use diph_core::{Buffer, Position};
 use itertools::Either;
 
@@ -101,33 +103,43 @@ fn positions<'a>(
     })
 }
 
+/// The byte ranges of the matches of `pattern` on `line`, left to right.
+/// Matches don't overlap.
+pub(crate) fn match_ranges<'a>(
+    line: &'a str,
+    pattern: &'a Pattern,
+) -> impl Iterator<Item = Range<usize>> + Clone + 'a {
+    line.match_indices(pattern.text.as_str())
+        .map(|(byte, text)| byte..byte + text.len())
+        .filter(move |range| !pattern.whole_word || is_whole_word_at(line, range.clone()))
+}
+
 /// The columns where matches of `pattern` start on `line`, in `direction`.
 fn line_matches<'a>(
     line: &'a str,
     pattern: &'a Pattern,
     direction: Direction,
 ) -> impl Iterator<Item = usize> + Clone + 'a {
-    let columns = line
-        .match_indices(pattern.text.as_str())
-        .map(|(byte, _)| byte)
-        .filter(move |&byte| !pattern.whole_word || is_whole_word_at(line, byte, &pattern.text))
-        .scan((0, 0), move |(seen, column), byte| {
+    let columns = match_ranges(line, pattern).map(|range| range.start).scan(
+        (0, 0),
+        move |(seen, column), byte| {
             *column += line.get(*seen..byte)?.chars().count();
             *seen = byte;
             Some(*column)
-        });
+        },
+    );
     match direction {
         Direction::Forward => Either::Left(columns),
         Direction::Backward => Either::Right(columns.collect::<Vec<_>>().into_iter().rev()),
     }
 }
 
-/// Whether `text` at byte `byte` of `line` has no keyword character just
+/// Whether the text at `range` of `line` has no keyword character just
 /// before or after it.
-fn is_whole_word_at(line: &str, byte: usize, text: &str) -> bool {
+fn is_whole_word_at(line: &str, range: Range<usize>) -> bool {
     let is_keyword = |c: Option<char>| c.is_some_and(|c| char_kind(c) == CharKind::Keyword);
-    let (before, rest) = line.split_at(byte);
-    let after = rest.get(text.len()..).unwrap_or_default();
+    let before = line.get(..range.start).unwrap_or_default();
+    let after = line.get(range.end..).unwrap_or_default();
     !(is_keyword(before.chars().next_back()) || is_keyword(after.chars().next()))
 }
 
@@ -229,6 +241,20 @@ mod tests {
                 column: expected
             })
         );
+    }
+
+    #[yare::parameterized(
+        whole_words_after_multibyte_text = { "é foo foobar foo", word("foo"), vec![3..6, 14..17] },
+        anywhere_inside_words = { "é foo foobar foo", anywhere("foo"), vec![3..6, 7..10, 14..17] },
+        matches_do_not_overlap = { "aaaaa", anywhere("aa"), vec![0..2, 2..4] },
+        empty_line = { "", word("foo"), vec![] },
+    )]
+    fn match_ranges_are_byte_ranges_left_to_right(
+        line: &str,
+        pattern: Pattern,
+        expected: Vec<Range<usize>>,
+    ) {
+        assert_eq!(match_ranges(line, &pattern).collect::<Vec<_>>(), expected);
     }
 
     #[test]
