@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use diph_core::{Buffer, SideBySide, Theme};
+use diph_core::{Buffer, DiffAlgorithm, SideBySide, Theme};
 use eframe::egui;
 
 use crate::menu::{MenuAction, MenuBar};
@@ -27,6 +27,8 @@ pub(crate) enum FileLoadError {
 
 /// The key the name of the picked theme is saved under between runs.
 const THEME_KEY: &str = "theme";
+/// The key the name of the picked diff algorithm is saved under between runs.
+const DIFF_ALGORITHM_KEY: &str = "diff_algorithm";
 
 pub(crate) struct App {
     view: TextView,
@@ -35,6 +37,7 @@ pub(crate) struct App {
     review: Option<PathBuf>,
     menu: MenuBar,
     theme: &'static str,
+    diff_algorithm: DiffAlgorithm,
     save_message: Option<String>,
     started: Instant,
     startup_time: Option<Duration>,
@@ -57,9 +60,14 @@ impl App {
             .and_then(|name| Theme::named(&name))
             .unwrap_or_default();
         let theme_name = theme.name();
-        let menu = MenuBar::new(theme_name, wake);
+        let diff_algorithm = load_diff_algorithm(cc.storage);
+        let menu = MenuBar::new(theme_name, diff_algorithm.into(), wake);
         Palette::new(&theme).apply(ctx);
         view.set_theme(theme);
+        if diff_algorithm != DiffAlgorithm::default() {
+            view.set_diff_algorithm(diff_algorithm);
+            view.jump_to_first_change();
+        }
         view.highlight_in_background(paths, ctx.clone());
         Self {
             view,
@@ -67,6 +75,7 @@ impl App {
             review,
             menu,
             theme: theme_name,
+            diff_algorithm,
             save_message: None,
             started,
             startup_time: None,
@@ -78,7 +87,10 @@ pub(crate) fn is_null(path: &Path) -> bool {
     path == Path::new("/dev/null")
 }
 
-pub(crate) fn load_files(files: &mut [SideFile; 2]) -> Result<SideBySide, FileLoadError> {
+pub(crate) fn load_files(
+    files: &mut [SideFile; 2],
+    algorithm: DiffAlgorithm,
+) -> Result<SideBySide, FileLoadError> {
     let [left, right] = [read(&files[0].path), read(&files[1].path)];
     let bytes = match (left, right) {
         (Ok(left), Ok(right)) => [left, right],
@@ -91,7 +103,7 @@ pub(crate) fn load_files(files: &mut [SideFile; 2]) -> Result<SideBySide, FileLo
     for (file, bytes) in files.iter_mut().zip(&bytes) {
         file.saveable = can_save(&file.path, bytes);
     }
-    Ok(text_diff(bytes.each_ref().map(Vec::as_slice)))
+    Ok(text_diff(bytes.each_ref().map(Vec::as_slice), algorithm))
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, FileLoadError> {
@@ -111,9 +123,9 @@ fn is_binary(bytes: &[u8]) -> bool {
     bytes.iter().take(8000).any(|&b| b == 0)
 }
 
-fn text_diff([left, right]: [&[u8]; 2]) -> SideBySide {
+fn text_diff([left, right]: [&[u8]; 2], algorithm: DiffAlgorithm) -> SideBySide {
     let buffer = |bytes| Buffer::new(&String::from_utf8_lossy(bytes));
-    SideBySide::new([buffer(left), buffer(right)])
+    SideBySide::with_algorithm([buffer(left), buffer(right)], algorithm)
 }
 
 impl eframe::App for App {
@@ -127,6 +139,7 @@ impl eframe::App for App {
                 &mut self.files,
                 &mut self.save_message,
                 &mut self.theme,
+                &mut self.diff_algorithm,
             );
         }
         for event in self.view.process_input(ui) {
@@ -136,6 +149,7 @@ impl eframe::App for App {
                 &mut self.files,
                 &mut self.view,
                 self.review.as_deref(),
+                self.diff_algorithm,
                 &mut self.save_message,
             );
         }
@@ -157,6 +171,7 @@ impl eframe::App for App {
                 &mut self.files,
                 &mut self.view,
                 self.review.as_deref(),
+                self.diff_algorithm,
                 &mut self.save_message,
             );
         }
@@ -172,6 +187,7 @@ impl eframe::App for App {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         save_theme(storage, self.theme);
+        save_diff_algorithm(storage, self.diff_algorithm);
     }
 }
 
@@ -181,6 +197,7 @@ fn handle_view_event(
     files: &mut [SideFile; 2],
     view: &mut TextView,
     review: Option<&Path>,
+    algorithm: DiffAlgorithm,
     save_message: &mut Option<String>,
 ) {
     match event {
@@ -189,7 +206,7 @@ fn handle_view_event(
             // The comments' lines may have moved with edits to the saved text.
             save_review(files, view, review, save_message);
         }
-        ViewEvent::Reload => handle_reload(files, view, save_message),
+        ViewEvent::Reload => handle_reload(files, view, algorithm, save_message),
         ViewEvent::Yank(text) => ctx.copy_text(text),
         ViewEvent::CommentsChanged => save_review(files, view, review, save_message),
     }
@@ -218,10 +235,11 @@ fn handle_menu_action(
     files: &mut [SideFile; 2],
     save_message: &mut Option<String>,
     selected_theme: &mut &'static str,
+    selected_algorithm: &mut DiffAlgorithm,
 ) {
     match action {
         MenuAction::Save => handle_save_target(files, save_message, view.save_target()),
-        MenuAction::Reload => handle_reload(files, view, save_message),
+        MenuAction::Reload => handle_reload(files, view, *selected_algorithm, save_message),
         MenuAction::Undo => view.undo(1),
         MenuAction::Redo => view.redo(1),
         MenuAction::Theme(name) => {
@@ -231,15 +249,22 @@ fn handle_menu_action(
                 view.set_theme(theme);
             }
         }
+        MenuAction::DiffAlgorithm(name) => {
+            if let Ok(algorithm) = name.parse() {
+                *selected_algorithm = algorithm;
+                view.set_diff_algorithm(algorithm);
+            }
+        }
     }
 }
 
 fn handle_reload(
     files: &mut [SideFile; 2],
     view: &mut TextView,
+    algorithm: DiffAlgorithm,
     save_message: &mut Option<String>,
 ) {
-    match load_files(files) {
+    match load_files(files, algorithm) {
         Ok(diff) => {
             view.reload(diff);
             *save_message = Some("reloaded".to_owned());
@@ -299,12 +324,23 @@ fn save_theme(storage: &mut dyn eframe::Storage, theme: &str) {
     storage.set_string(THEME_KEY, theme.to_owned());
 }
 
+fn save_diff_algorithm(storage: &mut dyn eframe::Storage, algorithm: DiffAlgorithm) {
+    storage.set_string(DIFF_ALGORITHM_KEY, <&str>::from(algorithm).to_owned());
+}
+
+fn load_diff_algorithm(storage: Option<&dyn eframe::Storage>) -> DiffAlgorithm {
+    storage
+        .and_then(|storage| storage.get_string(DIFF_ALGORITHM_KEY))
+        .and_then(|name| name.parse().ok())
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
-    use diph_core::{Buffer, SideBySide, Theme};
+    use diph_core::{Buffer, DiffAlgorithm, SideBySide, Theme};
     use eframe::egui;
     use egui_kittest::{Harness, kittest::Queryable as _};
 
@@ -313,8 +349,9 @@ mod tests {
     use crate::text_view::{SaveTarget, TextView, ViewEvent};
 
     use super::{
-        SideFile, can_save as is_saveable, handle_menu_action, handle_reload, handle_save_target,
-        handle_view_event, is_binary as contains_nul, show_status,
+        DIFF_ALGORITHM_KEY, SideFile, can_save as is_saveable, handle_menu_action, handle_reload,
+        handle_save_target, handle_view_event, is_binary as contains_nul, load_diff_algorithm,
+        save_diff_algorithm, show_status,
     };
 
     fn test_view() -> TextView {
@@ -372,6 +409,7 @@ mod tests {
         let expected_background = Palette::new(&Theme::named(name).unwrap()).background;
         let ctx = egui::Context::default();
         let mut selected_theme = Theme::default().name();
+        let mut selected_algorithm = DiffAlgorithm::default();
 
         let mut files = test_files(None);
         let mut save_message = None;
@@ -382,6 +420,7 @@ mod tests {
             &mut files,
             &mut save_message,
             &mut selected_theme,
+            &mut selected_algorithm,
         );
 
         assert_eq!(selected_theme, name);
@@ -394,6 +433,30 @@ mod tests {
             ctx.style_of(egui_theme).visuals.panel_fill,
             expected_background
         );
+    }
+
+    #[test]
+    fn diff_algorithm_menu_action_updates_app_and_view_algorithm() {
+        let mut view = test_view();
+        let algorithm = DiffAlgorithm::Patience;
+        let ctx = egui::Context::default();
+        let mut selected_theme = Theme::default().name();
+        let mut selected_algorithm = DiffAlgorithm::default();
+        let mut files = test_files(None);
+        let mut save_message = None;
+
+        handle_menu_action(
+            MenuAction::DiffAlgorithm(<&str>::from(algorithm).to_owned()),
+            &ctx,
+            &mut view,
+            &mut files,
+            &mut save_message,
+            &mut selected_theme,
+            &mut selected_algorithm,
+        );
+
+        assert_eq!(selected_algorithm, algorithm);
+        assert_eq!(view.diff_algorithm(), algorithm);
     }
 
     #[test]
@@ -452,6 +515,7 @@ mod tests {
             &mut files,
             &mut view,
             None,
+            DiffAlgorithm::default(),
             &mut save_message,
         );
 
@@ -507,6 +571,7 @@ mod tests {
         let mut view = test_view();
         let mut save_message = None;
         let mut selected_theme = Theme::default().name();
+        let mut selected_algorithm = DiffAlgorithm::default();
 
         handle_menu_action(
             MenuAction::Save,
@@ -515,6 +580,7 @@ mod tests {
             &mut files,
             &mut save_message,
             &mut selected_theme,
+            &mut selected_algorithm,
         );
 
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "right\n");
@@ -551,6 +617,7 @@ mod tests {
         std::fs::write(&files[1].path, "reloaded right\n").unwrap();
         let mut save_message = None;
         let mut selected_theme = Theme::default().name();
+        let mut selected_algorithm = DiffAlgorithm::default();
 
         handle_menu_action(
             MenuAction::Reload,
@@ -559,6 +626,7 @@ mod tests {
             &mut files,
             &mut save_message,
             &mut selected_theme,
+            &mut selected_algorithm,
         );
 
         assert_eq!(view.save_target().unwrap().text, "reloaded right\n");
@@ -605,7 +673,12 @@ mod tests {
         }
         let mut save_message = None;
 
-        handle_reload(&mut files, &mut view, &mut save_message);
+        handle_reload(
+            &mut files,
+            &mut view,
+            DiffAlgorithm::default(),
+            &mut save_message,
+        );
 
         assert_eq!(view.save_target().unwrap().text, "original right\n");
         assert!(
@@ -644,9 +717,58 @@ mod tests {
         std::fs::write(&files[1].path, b"reloaded \xff\n").unwrap();
         let mut save_message = None;
 
-        handle_reload(&mut files, &mut view, &mut save_message);
+        handle_reload(
+            &mut files,
+            &mut view,
+            DiffAlgorithm::default(),
+            &mut save_message,
+        );
 
         assert_eq!(view.save_target().unwrap().text, "reloaded \u{fffd}\n");
         assert!(!files[1].saveable);
+    }
+
+    struct MemoryStorage(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for MemoryStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn diff_algorithm_round_trips_through_storage() {
+        let mut storage = MemoryStorage(Default::default());
+        save_diff_algorithm(&mut storage, DiffAlgorithm::Histogram);
+        assert_eq!(
+            storage.0.get(DIFF_ALGORITHM_KEY).map(String::as_str),
+            Some("Histogram")
+        );
+        assert_eq!(
+            load_diff_algorithm(Some(&storage)),
+            DiffAlgorithm::Histogram
+        );
+    }
+
+    #[test]
+    fn unknown_stored_diff_algorithm_falls_back_to_default() {
+        let mut storage = MemoryStorage(Default::default());
+        storage
+            .0
+            .insert(DIFF_ALGORITHM_KEY.to_owned(), "Unknown".to_owned());
+        assert_eq!(
+            load_diff_algorithm(Some(&storage)),
+            DiffAlgorithm::default()
+        );
     }
 }
