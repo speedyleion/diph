@@ -156,7 +156,7 @@ impl SideBySide {
     }
 
     /// The rows of the change at `index` of [`Self::changes`].
-    fn change_rows(&self, index: usize) -> Range<usize> {
+    pub fn change_rows(&self, index: usize) -> Range<usize> {
         let start = self.changes[index];
         let next = self.changes.get(index + 1).copied();
         let rows = &self.rows[start..next.unwrap_or(self.rows.len())];
@@ -452,6 +452,24 @@ mod tests {
         let diff =
             SideBySide::with_anchors([Buffer::new("a\nb\n"), Buffer::new("c\nd\n")], &[(1, 1)]);
         assert_eq!(diff.change_at(1, 0), Some([0..1, 0..1]));
+    }
+
+    #[yare::parameterized(
+        one_row = { "a\nb\nc\n", "a\nB\nc\n", &[], 0, 1..2 },
+        multi_row = { "a\nb\nc\nd\n", "a\nB\nC\nd\n", &[], 0, 1..3 },
+        one_sided = { "a\nb\nc\nd\n", "a\nd\n", &[], 0, 1..3 },
+        anchored_first = { "a\nb\nc\nd\n", "a\nB\nC\nd\n", &[(2, 2)], 0, 1..2 },
+        anchored_second = { "a\nb\nc\nd\n", "a\nB\nC\nd\n", &[(2, 2)], 1, 2..3 },
+    )]
+    fn change_rows(
+        left: &str,
+        right: &str,
+        anchors: &[(usize, usize)],
+        index: usize,
+        expected: Range<usize>,
+    ) {
+        let diff = SideBySide::with_anchors([Buffer::new(left), Buffer::new(right)], anchors);
+        assert_eq!(diff.change_rows(index), expected);
     }
 
     #[test]
