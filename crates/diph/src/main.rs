@@ -21,6 +21,7 @@ use eframe::egui;
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
 use app::{App, FileLoadError, SideFile};
+use diph_core::DiffAlgorithm;
 use text_view::TextView;
 
 /// A side-by-side diff tool.
@@ -131,7 +132,7 @@ fn main() -> anyhow::Result<()> {
             saveable: false,
         },
     ];
-    let diff = match app::load_files(&mut files) {
+    let diff = match app::load_files(&mut files, DiffAlgorithm::default()) {
         Ok(diff) => diff,
         Err(FileLoadError::Binary) => {
             eprintln!("diph: {name}: binary files differ");

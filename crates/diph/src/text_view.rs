@@ -9,7 +9,8 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, OnceLock};
 
 use diph_core::{
-    Buffer, Edit, Highlighter, Line, Position, Row, RowKind, SideBySide, SideColors, Span, Theme,
+    Buffer, DiffAlgorithm, Edit, Highlighter, Line, Position, Row, RowKind, SideBySide, SideColors,
+    Span, Theme,
 };
 use eframe::egui::{
     self, Align, Align2, Color32, CursorIcon, FontId, Galley, Layout, Painter, Pos2, Rect,
@@ -238,33 +239,70 @@ impl TextView {
             highlight_matches: false,
         };
         view.reset_diff_state();
-        if !view.diff.changes().is_empty() {
-            view.jump_to_change(0);
-        }
+        view.jump_to_first_change();
         view
+    }
+
+    /// Moves the cursor to the first change, if there is one.
+    pub(crate) fn jump_to_first_change(&mut self) {
+        if !self.diff.changes().is_empty() {
+            self.jump_to_change(0);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn diff_algorithm(&self) -> DiffAlgorithm {
+        self.diff.algorithm()
+    }
+
+    /// Rebuilds the diff using `algorithm`, keeping the buffers, marks, and
+    /// cursor position.
+    pub(crate) fn set_diff_algorithm(&mut self, algorithm: DiffAlgorithm) {
+        if self.diff.algorithm() == algorithm {
+            return;
+        }
+        let cursor_offset = self.cursor_view_offset();
+        let anchors = self.anchor_pairs();
+        self.diff.set_algorithm(algorithm, &anchors);
+        self.current_change = None;
+        self.scroll_to_keep_cursor(cursor_offset);
     }
 
     /// Replaces the compared text, keeping the cursor within the new text.
     pub(crate) fn reload(&mut self, diff: SideBySide) {
+        let cursor_offset = self.cursor_view_offset();
+        let algorithm = self.diff.algorithm();
+        self.diff = diff;
+        self.histories = Default::default();
+        let anchors = self.anchor_pairs();
+        if self.diff.algorithm() != algorithm {
+            self.diff.set_algorithm(algorithm, &anchors);
+        } else {
+            self.diff.realign(&anchors);
+        }
+        self.keep_cursor_in_text();
+        self.scroll_to_keep_cursor(cursor_offset);
+        self.reset_diff_state();
+        self.rehighlight(0);
+        self.rehighlight(1);
+    }
+
+    fn cursor_view_offset(&self) -> Option<usize> {
         let cursor_row = self
             .cursor_position()
             .map(|(side, position)| self.view_row_of(side, position.line));
         let top_row = self.scroll_to_top_row.unwrap_or(self.top_row);
-        let cursor_offset = cursor_row.map(|row| {
+        cursor_row.map(|row| {
             row.saturating_sub(top_row)
                 .min(self.rows_in_view.saturating_sub(1))
-        });
-        self.diff = diff;
-        self.histories = Default::default();
-        self.diff.realign(&self.anchor_pairs());
-        self.keep_cursor_in_text();
+        })
+    }
+
+    fn scroll_to_keep_cursor(&mut self, cursor_offset: Option<usize>) {
         self.scroll_to_top_row = self.cursor_position().map(|(side, position)| {
             self.view_row_of(side, position.line)
                 .saturating_sub(cursor_offset.unwrap_or(CONTEXT_ROWS))
         });
-        self.reset_diff_state();
-        self.rehighlight(0);
-        self.rehighlight(1);
     }
 
     /// Moves the cursor within its side's lines, or to the other side when
@@ -4615,5 +4653,33 @@ mod tests {
     fn search_keys_highlight_matches(keys: &str, highlighted: bool) {
         let harness = typed_in_unchanged_file(keys);
         assert_eq!(harness.state().highlight_matches, highlighted);
+    }
+
+    #[test]
+    fn set_diff_algorithm_updates_diff_and_clears_current_change() {
+        let left = "start1\na\n}\n}\n}\nend1\n";
+        let right = "start2\n}\n}\n}\na\nend2\n";
+        let diff = SideBySide::new([Buffer::new(left), Buffer::new(right)]);
+        let myers_rows = diff.rows().to_vec();
+        let mut view = TextView::new(diff, Vec::new());
+
+        view.set_diff_algorithm(DiffAlgorithm::Patience);
+
+        assert_eq!(view.diff_algorithm(), DiffAlgorithm::Patience);
+        assert_ne!(view.diff.rows(), myers_rows);
+        assert_eq!(view.current_change, None);
+    }
+
+    #[test]
+    fn reload_preserves_selected_diff_algorithm() {
+        let diff = SideBySide::with_algorithm(
+            [Buffer::new("a\n"), Buffer::new("b\n")],
+            DiffAlgorithm::Histogram,
+        );
+        let mut view = TextView::new(diff, Vec::new());
+
+        view.reload(SideBySide::new([Buffer::new("x\n"), Buffer::new("y\n")]));
+
+        assert_eq!(view.diff_algorithm(), DiffAlgorithm::Histogram);
     }
 }

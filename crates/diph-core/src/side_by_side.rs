@@ -7,6 +7,50 @@ use similar::{ChangeTag, DiffTag, TextDiff};
 
 use crate::Buffer;
 
+/// The algorithm used to align lines when diffing two buffers.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    strum::EnumIter,
+    strum::EnumString,
+    strum::IntoStaticStr,
+)]
+#[strum(serialize_all = "title_case")]
+pub enum DiffAlgorithm {
+    #[default]
+    Myers,
+    Patience,
+    Histogram,
+    RawMyers,
+    Hunt,
+    #[strum(serialize = "LCS")]
+    Lcs,
+}
+
+impl DiffAlgorithm {
+    /// The names of the supported algorithms, in the order to list them.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        <Self as strum::IntoEnumIterator>::iter().map(Into::into)
+    }
+}
+
+impl From<DiffAlgorithm> for similar::Algorithm {
+    fn from(algorithm: DiffAlgorithm) -> Self {
+        match algorithm {
+            DiffAlgorithm::Myers => similar::Algorithm::Myers,
+            DiffAlgorithm::Patience => similar::Algorithm::Patience,
+            DiffAlgorithm::Histogram => similar::Algorithm::Histogram,
+            DiffAlgorithm::RawMyers => similar::Algorithm::RawMyers,
+            DiffAlgorithm::Hunt => similar::Algorithm::Hunt,
+            DiffAlgorithm::Lcs => similar::Algorithm::Lcs,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowKind {
     Equal,
@@ -42,6 +86,7 @@ pub struct Line {
 pub struct SideBySide {
     /// The left and right buffer, whose lines the rows name by index.
     buffers: [Buffer; 2],
+    algorithm: DiffAlgorithm,
     rows: Vec<Row>,
     /// Indices into `rows` where each run of differing rows starts.
     changes: Vec<usize>,
@@ -50,9 +95,14 @@ pub struct SideBySide {
 }
 
 impl SideBySide {
-    /// The diff of the left and right `buffers`.
+    /// The diff of the left and right `buffers` using [`DiffAlgorithm::default`].
     pub fn new(buffers: [Buffer; 2]) -> Self {
-        Self::with_anchors(buffers, &[])
+        Self::build(buffers, &[], DiffAlgorithm::default())
+    }
+
+    /// The diff of the left and right `buffers` using `algorithm`.
+    pub fn with_algorithm(buffers: [Buffer; 2], algorithm: DiffAlgorithm) -> Self {
+        Self::build(buffers, &[], algorithm)
     }
 
     /// The diff of the left and right `buffers`, with each pair in `anchors`
@@ -62,6 +112,10 @@ impl SideBySide {
     /// aligned opposite each other; the lines before them are diffed
     /// independently from the lines after them.
     pub fn with_anchors(buffers: [Buffer; 2], anchors: &[(usize, usize)]) -> Self {
+        Self::build(buffers, anchors, DiffAlgorithm::default())
+    }
+
+    fn build(buffers: [Buffer; 2], anchors: &[(usize, usize)], algorithm: DiffAlgorithm) -> Self {
         let [left, right] = &buffers;
         let left_lines: Vec<_> = left.lines().iter().map(String::as_str).collect();
         let right_lines: Vec<_> = right.lines().iter().map(String::as_str).collect();
@@ -77,6 +131,7 @@ impl SideBySide {
                 &right_lines[right_seg.clone()],
                 left_seg.start,
                 right_seg.start,
+                algorithm,
                 &mut rows,
                 &mut changes,
             );
@@ -85,10 +140,15 @@ impl SideBySide {
         let line_rows = [0, 1].map(|side| side_line_rows(&rows, side));
         Self {
             buffers,
+            algorithm,
             rows,
             changes,
             line_rows,
         }
+    }
+
+    pub fn algorithm(&self) -> DiffAlgorithm {
+        self.algorithm
     }
 
     pub fn buffers(&self) -> &[Buffer; 2] {
@@ -119,14 +179,23 @@ impl SideBySide {
         edit: impl FnOnce(&mut Buffer) -> R,
     ) -> R {
         let edited = edit(&mut self.buffers[side]);
-        *self = Self::with_anchors(std::mem::take(&mut self.buffers), anchors);
+        *self = Self::build(std::mem::take(&mut self.buffers), anchors, self.algorithm);
         edited
     }
 
     /// Rebuilds the diff rows from the current buffers using `anchors`,
     /// without changing either buffer's text.
     pub fn realign(&mut self, anchors: &[(usize, usize)]) {
-        *self = Self::with_anchors(std::mem::take(&mut self.buffers), anchors);
+        *self = Self::build(std::mem::take(&mut self.buffers), anchors, self.algorithm);
+    }
+
+    /// Rebuilds the diff rows from the current buffers using `algorithm` and
+    /// `anchors`, without changing either buffer's text.
+    pub fn set_algorithm(&mut self, algorithm: DiffAlgorithm, anchors: &[(usize, usize)]) {
+        if self.algorithm == algorithm {
+            return;
+        }
+        *self = Self::build(std::mem::take(&mut self.buffers), anchors, algorithm);
     }
 
     /// The index into `rows` of the `line`th line of `side`, 0 for the left
@@ -200,10 +269,13 @@ fn diff_segment(
     right_seg: &[&str],
     left_offset: usize,
     right_offset: usize,
+    algorithm: DiffAlgorithm,
     rows: &mut Vec<Row>,
     changes: &mut Vec<usize>,
 ) {
-    let diff = TextDiff::from_slices(left_seg, right_seg);
+    let diff = TextDiff::configure()
+        .algorithm(algorithm.into())
+        .diff_slices(left_seg, right_seg);
     for op in diff.ops() {
         let (tag, left, right) = op.as_tag_tuple();
         // similar merges neighboring deletes and inserts into one op, so
@@ -608,5 +680,56 @@ mod tests {
         let at = Position { line: 0, column: 1 };
         let edit = diff.edit(0, &[], |buffer| buffer.insert(at, "!"));
         assert_eq!(edit.inserted_end, BytePosition { line: 0, byte: 2 });
+    }
+
+    #[yare::parameterized(
+        myers = { "Myers", Some(DiffAlgorithm::Myers) },
+        patience = { "Patience", Some(DiffAlgorithm::Patience) },
+        histogram = { "Histogram", Some(DiffAlgorithm::Histogram) },
+        raw_myers = { "Raw Myers", Some(DiffAlgorithm::RawMyers) },
+        hunt = { "Hunt", Some(DiffAlgorithm::Hunt) },
+        lcs = { "LCS", Some(DiffAlgorithm::Lcs) },
+        unknown = { "no such algorithm", None },
+    )]
+    fn diff_algorithm_named(name: &str, expected: Option<DiffAlgorithm>) {
+        assert_eq!(name.parse::<DiffAlgorithm>().ok(), expected);
+    }
+
+    #[test]
+    fn diff_algorithm_names_round_trip() {
+        for name in DiffAlgorithm::names() {
+            assert_eq!(
+                name.parse::<DiffAlgorithm>().ok().map(|n| n.into()),
+                Some(name)
+            );
+        }
+    }
+
+    #[test]
+    fn set_algorithm_rebuilds_rows_and_preserves_anchors() {
+        let left = "start1\na\n}\n}\n}\nend1\n";
+        let right = "start2\n}\n}\n}\na\nend2\n";
+        let mut diff = SideBySide::new([Buffer::new(left), Buffer::new(right)]);
+        let myers_rows = diff.rows().to_vec();
+
+        diff.set_algorithm(DiffAlgorithm::Patience, &[]);
+
+        assert_eq!(diff.algorithm(), DiffAlgorithm::Patience);
+        assert_ne!(diff.rows(), myers_rows);
+
+        diff.set_algorithm(DiffAlgorithm::Patience, &[(0, 0)]);
+        assert_eq!(diff.rows()[0].kind, RowKind::Changed);
+    }
+
+    #[test]
+    fn edit_and_realign_preserve_algorithm() {
+        let mut diff = SideBySide::with_algorithm(
+            [Buffer::new("a\nb\n"), Buffer::new("a\nc\n")],
+            DiffAlgorithm::Histogram,
+        );
+        diff.edit(1, &[], |b| b.insert(Position { line: 1, column: 1 }, "!"));
+        assert_eq!(diff.algorithm(), DiffAlgorithm::Histogram);
+        diff.realign(&[]);
+        assert_eq!(diff.algorithm(), DiffAlgorithm::Histogram);
     }
 }

@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 similar = { workspace = true, features = ["unicode"] }
+strum = { workspace = true, features = ["derive"] }
 syntect = { workspace = true }
 two-face = { workspace = true }
 
