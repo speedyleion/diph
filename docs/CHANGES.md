@@ -7,7 +7,7 @@
 | `{`, `Shift+F7` | to the change before the cursor |
 | `}`, `F7` | to the change after the cursor |
 
-A jump scrolls the change into view.
+A jump scrolls the change into view if it is offscreen.
 
 ## Copying
 
