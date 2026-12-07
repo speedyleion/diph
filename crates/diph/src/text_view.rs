@@ -50,7 +50,7 @@ const MAP_WIDTH: f32 = 16.0;
 /// Least height of a change map mark, so one row of a long diff still shows.
 const MIN_MARK_HEIGHT: f32 = 3.0;
 
-/// Rows of unchanged context kept above a change when jumping to it.
+/// Rows kept above the cursor on reload when its previous view offset is unknown.
 const CONTEXT_ROWS: usize = 3;
 /// Lines highlighted per message from the background highlighter, so the top
 /// of a large file gets colors without waiting for the rest.
@@ -1310,16 +1310,8 @@ impl TextView {
         self.move_cursor(|c, b| c.go_to_line(b, range.start.line));
         let view_rows = self.view_rows();
         let start_row = view_rows.view_row(self.diff.row_of(side, range.start.line));
-        let end_row = view_rows
-            .view_row(self.diff.row_of(side, range.end.line) + 1)
-            .saturating_sub(1);
-        let rows_in_view = self.rows_in_view.max(1);
-        self.scroll_to_top_row = Some(
-            self.scroll_to_top_row
-                .unwrap_or(self.top_row)
-                .max(end_row.saturating_sub(rows_in_view.saturating_sub(1)))
-                .min(start_row),
-        );
+        let end_row = view_rows.view_row(self.diff.row_of(side, range.end.line) + 1);
+        self.scroll_to_show(start_row..end_row);
     }
 
     /// Saves the draft and leaves comment mode, replacing the comment it
@@ -1370,17 +1362,24 @@ impl TextView {
         };
         move_it(&mut self.cursor, &self.diff.buffers()[side]);
         let line = self.cursor.position(&self.diff.buffers()[side]).line;
-        self.scroll_to_show(self.view_row_of(side, line));
+        let row = self.view_row_of(side, line);
+        self.scroll_to_show(row..row + 1);
     }
 
-    /// Scrolls the least that brings row `row` of the view into view.
-    fn scroll_to_show(&mut self, row: usize) {
+    /// Scrolls the least that brings `rows` of the view into view, or places
+    /// its first row at the top when it is taller than the view.
+    fn scroll_to_show(&mut self, rows: Range<usize>) {
+        if rows.is_empty() {
+            return;
+        }
+        let end_row = rows.end - 1;
         let rows_in_view = self.rows_in_view.max(1);
         let top_row = self.scroll_to_top_row.unwrap_or(self.top_row);
-        if row < top_row {
-            self.scroll_to_top_row = Some(row);
-        } else if row >= top_row + rows_in_view {
-            self.scroll_to_top_row = Some(row + 1 - rows_in_view);
+        let new_top = top_row
+            .max(end_row.saturating_sub(rows_in_view.saturating_sub(1)))
+            .min(rows.start);
+        if new_top != top_row {
+            self.scroll_to_top_row = Some(new_top);
         }
     }
 
@@ -1468,14 +1467,20 @@ impl TextView {
     /// Moves the cursor to `index` of the changes and scrolls it into view.
     fn jump_to_change(&mut self, index: usize) {
         self.current_change = Some(index);
-        let row = self.diff.changes()[index];
-        let view_row = self.view_rows().view_row(row);
-        self.scroll_to_top_row = Some(view_row.saturating_sub(CONTEXT_ROWS));
+        let rows = self.diff.change_rows(index);
         if let Some(side) = self.cursor_side
-            && let Some(line) = self.diff.line_at(side, row)
+            && let Some(line) = self.diff.line_at(side, rows.start)
         {
             self.cursor.go_to_line(&self.diff.buffers()[side], line);
         }
+        let view_rows = self.view_rows();
+        let start_row = view_rows.view_row(rows.start);
+        let end_row = view_rows.view_row(rows.end.saturating_sub(1)) + 1;
+        let start_row = self
+            .cursor_position()
+            .map(|(side, pos)| view_rows.view_row(self.diff.row_of(side, pos.line)))
+            .map_or(start_row, |cursor_row| start_row.min(cursor_row));
+        self.scroll_to_show(start_row..end_row);
     }
 
     /// Both halves live in one scroll area so they always scroll together.
@@ -1516,7 +1521,8 @@ impl TextView {
             // Keeps the comment box in view as it opens and grows.
             let draft_box = boxes.iter().find(|b| b.shows == Shows::Draft);
             if let Some(gap) = draft_box.map(|comment_box| comment_box.gap) {
-                self.scroll_to_show(self.view_rows().view_row(gap.after) + gap.rows);
+                let row = self.view_rows().view_row(gap.after) + gap.rows;
+                self.scroll_to_show(row..row + 1);
             }
         }
         let view_rows = self.view_rows();
@@ -2615,6 +2621,83 @@ mod tests {
         view.step_change(1);
 
         assert_eq!(view.current_change, Some(0));
+    }
+
+    /// A 200-line diff with a change at line 0 and another over `second`.
+    fn two_hundred_line_diff(second: Range<usize>) -> TextView {
+        let left: Vec<_> = (0..200).map(|i| format!("line {i}\n")).collect();
+        let mut right = left.clone();
+        right[0] = "changed 0\n".to_owned();
+        for (i, line) in right[second.clone()].iter_mut().enumerate() {
+            *line = format!("changed {}\n", second.start + i);
+        }
+        TextView::new(
+            SideBySide::new([Buffer::new(&left.concat()), Buffer::new(&right.concat())]),
+            Vec::new(),
+        )
+    }
+
+    #[yare::parameterized(
+        already_in_view_keeps_scroll = { 5..8, "}", false, 0 },
+        below_view_scrolls_bottom_into_view = { 90..95, "}", true, 95 },
+        above_view_scrolls_top_into_view = { 90..95, "G {", false, 90 },
+        tall_change_from_above_places_top_at_top = { 90..170, "}", false, 90 },
+        tall_change_from_below_places_top_at_top = { 90..170, "G {", false, 90 },
+    )]
+    fn jumping_to_a_change_keeps_it_in_view(
+        second: Range<usize>,
+        keys: &str,
+        from_bottom: bool,
+        row: usize,
+    ) {
+        let mut harness = Harness::new_ui_state(show_view, two_hundred_line_diff(second));
+        harness.run();
+        press(&mut harness, keys);
+        let view = harness.state();
+        let expected_top = match from_bottom {
+            true => row - view.rows_in_view,
+            false => row,
+        };
+        assert_eq!(view.top_row, expected_top);
+    }
+
+    #[yare::parameterized(
+        partially_below_view = { -2, 3, "}", true, 3 },
+        tall_with_top_already_in_view = { -5, 40, "}", false, -5 },
+    )]
+    fn jumping_to_a_partially_visible_change(
+        start_from_bottom: isize,
+        end_past_bottom: isize,
+        keys: &str,
+        align_bottom: bool,
+        row_from_bottom: isize,
+    ) {
+        let rows_in_view = typed_in_unchanged_file("").state().rows_in_view;
+        let start = rows_in_view.saturating_add_signed(start_from_bottom);
+        let end = rows_in_view.saturating_add_signed(end_past_bottom);
+        let mut harness = Harness::new_ui_state(show_view, two_hundred_line_diff(start..end));
+        harness.run();
+        press(&mut harness, keys);
+        let view = harness.state();
+        let expected_top = match align_bottom {
+            true => row_from_bottom as usize,
+            false => rows_in_view.saturating_add_signed(row_from_bottom),
+        };
+        assert_eq!(view.top_row, expected_top);
+    }
+
+    #[test]
+    fn jumping_up_to_a_one_sided_deletion_keeps_cursor_and_change_in_view() {
+        let left: Vec<_> = (0..200).map(|i| format!("line {i}\n")).collect();
+        let mut right = left.clone();
+        right.drain(90..93);
+        let diff = SideBySide::new([Buffer::new(&left.concat()), Buffer::new(&right.concat())]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, "G {");
+        let view = harness.state();
+        assert_eq!(view.top_row, 89);
+        assert!(92 < view.top_row + view.rows_in_view);
     }
 
     /// The view of 200 equal lines, after pressing `keys` one per frame.
