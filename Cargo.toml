@@ -16,7 +16,7 @@ diph-core = { path = "crates/diph-core" }
 eframe = "0.37"
 insta = "1"
 itertools = "0.15"
-muda = { version = "0.21", default-features = false }
+muda = { version = "0.22", default-features = false }
 serde = "1"
 strum = "0.28"
 toml = "1"
