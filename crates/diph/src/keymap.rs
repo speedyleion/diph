@@ -69,6 +69,10 @@ pub(crate) enum Action {
     StartFindChar(FindChar),
     /// Stops waiting for a character to find.
     CancelFindChar,
+    /// Repeats the last find of a typed character in its direction.
+    RepeatFindChar,
+    /// Repeats the last find of a typed character in the other direction.
+    ReverseFindChar,
     LeftSide,
     RightSide,
     Close,
@@ -206,8 +210,9 @@ fn letter_key(c: char) -> Key {
     Key::from_name(&c.to_uppercase().to_string()).unwrap()
 }
 
-/// `f`, `F`, `t`, and `T`, which wait for a character to find.
-fn find_char_bindings() -> [(Vec<KeyboardShortcut>, Action); 4] {
+/// `f`, `F`, `t`, and `T`, which wait for a character to find, and `;` and
+/// `,`, which repeat the last find.
+fn find_char_bindings() -> [(Vec<KeyboardShortcut>, Action); 6] {
     let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
     let shift = |key| KeyboardShortcut::new(Modifiers::SHIFT, key);
     let find = |direction, till| Action::StartFindChar(FindChar { direction, till });
@@ -216,6 +221,8 @@ fn find_char_bindings() -> [(Vec<KeyboardShortcut>, Action); 4] {
         (vec![shift(Key::F)], find(Direction::Backward, false)),
         (vec![key(Key::T)], find(Direction::Forward, true)),
         (vec![shift(Key::T)], find(Direction::Backward, true)),
+        (vec![key(Key::Semicolon)], Action::RepeatFindChar),
+        (vec![key(Key::Comma)], Action::ReverseFindChar),
     ]
 }
 

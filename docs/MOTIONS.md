@@ -24,6 +24,8 @@
 | `F` _char_ | onto the previous _char_ on the line |
 | `t` _char_ | to just before the next _char_ on the line |
 | `T` _char_ | to just after the previous _char_ on the line |
+| `;` | repeats the last `f`, `F`, `t`, or `T` |
+| `,` | repeats the last `f`, `F`, `t`, or `T` in the other direction |
 | `zz` | to the center of the view |
 | `zt` | to the top of the view |
 | `zb` | to the bottom of the view |
