@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `f`, `F`, `t`, and `T` to move to a character on the line.
+- Delete with `f`, `F`, `t`, and `T`, as in `dfx`.
 
 ## [0.1.10] - 2026-12-06
 
