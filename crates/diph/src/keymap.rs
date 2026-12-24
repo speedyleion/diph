@@ -152,6 +152,11 @@ pub(crate) enum Motion {
     WordForward,
     WordBackward,
     WordEnd,
+    /// To where `find` finds `target` on the cursor's line.
+    FindChar {
+        find: FindChar,
+        target: char,
+    },
 }
 
 /// A search for a character on the cursor's line, as in vim's `f`, `F`,
@@ -201,11 +206,23 @@ fn letter_key(c: char) -> Key {
     Key::from_name(&c.to_uppercase().to_string()).unwrap()
 }
 
+/// `f`, `F`, `t`, and `T`, which wait for a character to find.
+fn find_char_bindings() -> [(Vec<KeyboardShortcut>, Action); 4] {
+    let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
+    let shift = |key| KeyboardShortcut::new(Modifiers::SHIFT, key);
+    let find = |direction, till| Action::StartFindChar(FindChar { direction, till });
+    [
+        (vec![key(Key::F)], find(Direction::Forward, false)),
+        (vec![shift(Key::F)], find(Direction::Backward, false)),
+        (vec![key(Key::T)], find(Direction::Forward, true)),
+        (vec![shift(Key::T)], find(Direction::Backward, true)),
+    ]
+}
+
 pub(crate) fn normal_keymap() -> Keymap<Action> {
     let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
     let shift = |key| KeyboardShortcut::new(Modifiers::SHIFT, key);
     let ctrl = |key| KeyboardShortcut::new(Modifiers::CTRL, key);
-    let find = |direction, till| Action::StartFindChar(FindChar { direction, till });
     let mark_bindings = ('a'..='z').flat_map(|c| {
         let set = (vec![key(Key::M), key(letter_key(c))], Action::SetMark(c));
         let go_to = (
@@ -247,10 +264,6 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![key(Key::W)], Action::WordForward),
             (vec![key(Key::B)], Action::WordBackward),
             (vec![key(Key::E)], Action::WordEnd),
-            (vec![key(Key::F)], find(Direction::Forward, false)),
-            (vec![shift(Key::F)], find(Direction::Backward, false)),
-            (vec![key(Key::T)], find(Direction::Forward, true)),
-            (vec![shift(Key::T)], find(Direction::Backward, true)),
             (vec![ctrl(Key::W), key(Key::H)], Action::LeftSide),
             (vec![ctrl(Key::W), ctrl(Key::H)], Action::LeftSide),
             (vec![ctrl(Key::W), key(Key::L)], Action::RightSide),
@@ -303,6 +316,7 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             ),
         ]
         .into_iter()
+        .chain(find_char_bindings())
         .chain(mark_bindings),
     )
     .with_counts()
@@ -393,6 +407,7 @@ pub(crate) fn operator_keymap() -> Keymap<Action> {
             ),
         ]
         .into_iter()
+        .chain(find_char_bindings())
         .chain(delete_mark_bindings),
     )
     .with_counts()

@@ -26,6 +26,10 @@ Common motions with delete:
 | `$` | to the end of the line |
 | `gg` | to the first line |
 | `G` | to the last line |
+| `f` _char_ | through the next _char_ on the line |
+| `t` _char_ | up to the next _char_ on the line |
+| `F` _char_ | back to the previous _char_ on the line |
+| `T` _char_ | back to just after the previous _char_ on the line |
 
 A count before delete repeats the deletion: `2dd` deletes two lines.
 

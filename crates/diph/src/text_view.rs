@@ -23,7 +23,7 @@ use itertools::{
 };
 
 use crate::comment::{Comment, CommentRange};
-use crate::cursor::Cursor;
+use crate::cursor::{Cursor, find_char};
 use crate::keymap::{
     Action, FindChar, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject,
     find_char_keymap, insert_keymap, normal_keymap, operator_keymap, pressed_key,
@@ -91,6 +91,8 @@ enum Mode {
         find: FindChar,
         /// The count typed before the find's key.
         count: Option<usize>,
+        /// The operator to apply up to the found character, if any.
+        operator: Option<Operator>,
     },
 }
 
@@ -548,11 +550,8 @@ impl TextView {
                 query.push_str(text);
                 return Handled::Taken(None);
             }
-            if let (&Mode::FindChar { find, count }, Some(target)) =
-                (&self.mode, text.chars().next())
-            {
-                self.mode = Mode::Normal;
-                self.move_cursor(|c, b| c.find_char(b, find, target, count.unwrap_or(1)));
+            if let (Mode::FindChar { .. }, Some(target)) = (&self.mode, text.chars().next()) {
+                self.find_typed_char(target);
                 return Handled::Taken(None);
             }
         }
@@ -631,6 +630,7 @@ impl TextView {
                 self.mode = Mode::FindChar {
                     find,
                     count: raw_count,
+                    operator: pending,
                 }
             }
             Action::CancelFindChar => self.mode = Mode::Normal,
@@ -1021,6 +1021,24 @@ impl TextView {
             count,
             query: String::new(),
         };
+    }
+
+    /// Stops waiting for a character to find, and moves to where the find
+    /// finds `target`, or applies the waiting operator up to there.
+    fn find_typed_char(&mut self, target: char) {
+        let Mode::FindChar {
+            find,
+            count,
+            operator,
+        } = std::mem::replace(&mut self.mode, Mode::Normal)
+        else {
+            return;
+        };
+        let motion = Motion::FindChar { find, target };
+        match operator {
+            Some(operator) => self.apply_operator(operator, Target::Motion(motion), count),
+            None => self.move_cursor(|c, b| c.find_char(b, find, target, count.unwrap_or(1))),
+        }
     }
 
     /// Leaves the prompt and moves to the counted match of its text in its
@@ -2424,6 +2442,13 @@ fn motion_destination(
             MotionKind::Exclusive,
         ),
         Motion::WordEnd => (find_word_end(buffer, pos, count), MotionKind::Inclusive),
+        Motion::FindChar { find, target } => {
+            let kind = match find.direction {
+                Direction::Forward => MotionKind::Inclusive,
+                Direction::Backward => MotionKind::Exclusive,
+            };
+            (find_char(buffer, pos, find, target, count)?, kind)
+        }
     };
     Some(destination)
 }
@@ -4510,6 +4535,13 @@ mod tests {
         diw_multibyte = { "café naïve\n", "l d i w", " naïve\n", Position { line: 0, column: 0 } },
         visual_char_selection_delete = { "hello world\n", "l v l l d", "ho world\n", Position { line: 0, column: 1 } },
         visual_line_selection_delete = { "one\ntwo\nthree\n", "V j d", "three\n", Position { line: 0, column: 0 } },
+        df_deletes_through_the_match = { "one, two, three\n", "d f ,", " two, three\n", Position { line: 0, column: 0 } },
+        dt_deletes_up_to_the_match = { "one, two, three\n", "d t ,", ", two, three\n", Position { line: 0, column: 0 } },
+        d_shift_f_keeps_the_cursors_character = { "one, two, three\n", "$ d F ,", "one, twoe\n", Position { line: 0, column: 8 } },
+        d_shift_t_keeps_the_match = { "one, two, three\n", "$ d T ,", "one, two,e\n", Position { line: 0, column: 9 } },
+        a_count_after_d_skips_matches_to_find = { "one, two, three\n", "d 2 f ,", " three\n", Position { line: 0, column: 0 } },
+        df_without_a_match_deletes_nothing = { "one, two\n", "l d f z", "one, two\n", Position { line: 0, column: 1 } },
+        escape_after_df_deletes_nothing = { "one, two\n", "d f Escape", "one, two\n", Position { line: 0, column: 0 } },
     )]
     fn delete_operator_updates_buffer_and_cursor(
         initial: &str,
