@@ -25,8 +25,9 @@ use itertools::{
 use crate::comment::{Comment, CommentRange};
 use crate::cursor::Cursor;
 use crate::keymap::{
-    Action, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject, insert_keymap,
-    normal_keymap, operator_keymap, pressed_key, review_comment_keymap, search_keymap,
+    Action, FindChar, InsertAt, Keymap, Motion, OpenLineAt, Operator, Target, TextObject,
+    find_char_keymap, insert_keymap, normal_keymap, operator_keymap, pressed_key,
+    review_comment_keymap, search_keymap,
 };
 use crate::palette::{
     ANCHOR_MARK, CHANGED_MARK, COMMENT_MARK, ONE_SIDED_MARK, Palette, UNPAIRED_ANCHOR_MARK,
@@ -84,6 +85,12 @@ enum Mode {
         count: Option<usize>,
         /// The text typed into the prompt.
         query: String,
+    },
+    /// Waiting for the character to find on the cursor's line.
+    FindChar {
+        find: FindChar,
+        /// The count typed before the find's key.
+        count: Option<usize>,
     },
 }
 
@@ -168,6 +175,7 @@ pub struct TextView {
     comment_keys: Keymap<Action>,
     operator_keys: Keymap<Action>,
     search_keys: Keymap<Action>,
+    find_char_keys: Keymap<Action>,
     /// Syntax colors of the left and right side, filled in from the top as
     /// the background highlighter delivers them.
     colors: [SideColors; 2],
@@ -226,6 +234,7 @@ impl TextView {
             comment_keys: review_comment_keymap(),
             operator_keys: operator_keymap(),
             search_keys: search_keymap(),
+            find_char_keys: find_char_keymap(),
             colors: Default::default(),
             colors_rx: None,
             highlight_runs: Default::default(),
@@ -387,7 +396,7 @@ impl TextView {
     /// What the status bar shows for the mode, if anything.
     pub(crate) fn mode_label(&self) -> Option<Cow<'_, str>> {
         match &self.mode {
-            Mode::Normal | Mode::OperatorPending { .. } => None,
+            Mode::Normal | Mode::OperatorPending { .. } | Mode::FindChar { .. } => None,
             Mode::Insert => Some("-- INSERT --".into()),
             Mode::Comment => Some("-- COMMENT --".into()),
             Mode::Search {
@@ -513,6 +522,7 @@ impl TextView {
                 Mode::Comment => (None, &mut self.comment_keys),
                 Mode::OperatorPending { count, .. } => (count, &mut self.operator_keys),
                 Mode::Search { .. } => (None, &mut self.search_keys),
+                Mode::FindChar { .. } => (None, &mut self.find_char_keys),
             };
             let pressed = keymap.press(key);
             self.key_handled = pressed.is_some();
@@ -536,6 +546,13 @@ impl TextView {
             }
             if let Mode::Search { query, .. } = &mut self.mode {
                 query.push_str(text);
+                return Handled::Taken(None);
+            }
+            if let (&Mode::FindChar { find, count }, Some(target)) =
+                (&self.mode, text.chars().next())
+            {
+                self.mode = Mode::Normal;
+                self.move_cursor(|c, b| c.find_char(b, find, target, count.unwrap_or(1)));
                 return Handled::Taken(None);
             }
         }
@@ -610,6 +627,13 @@ impl TextView {
                 self.move_cursor(|c, b| c.move_word_backward(b, count.max(0) as usize))
             }
             Action::WordEnd => self.move_cursor(|c, b| c.move_word_end(b, count.max(0) as usize)),
+            Action::StartFindChar(find) => {
+                self.mode = Mode::FindChar {
+                    find,
+                    count: raw_count,
+                }
+            }
+            Action::CancelFindChar => self.mode = Mode::Normal,
             Action::LeftSide => self.switch_side(0),
             Action::RightSide => self.switch_side(1),
             Action::ToggleSide => self.toggle_side(),
@@ -3391,7 +3415,7 @@ mod tests {
         assert_eq!(view.theme.name(), "Nord");
         assert!(
             view.normal_keys
-                .press(egui::KeyboardShortcut::new(Modifiers::NONE, Key::T))
+                .press(egui::KeyboardShortcut::new(Modifiers::NONE, Key::Z))
                 .is_none()
         );
     }
@@ -4653,6 +4677,28 @@ mod tests {
     fn search_keys_highlight_matches(keys: &str, highlighted: bool) {
         let harness = typed_in_unchanged_file(keys);
         assert_eq!(harness.state().highlight_matches, highlighted);
+    }
+
+    #[yare::parameterized(
+        f_moves_onto_the_next_match = { "f o", 0, 7 },
+        a_count_before_f_skips_matches = { "2 f o", 0, 12 },
+        shift_f_moves_onto_the_previous_match = { "$ F o", 0, 7 },
+        t_stops_before_the_match = { "t ,", 0, 2 },
+        shift_t_stops_after_the_match = { "$ T ,", 0, 9 },
+        f_finds_a_shifted_character = { "f T", 0, 10 },
+        f_finds_a_bound_key = { "f w", 0, 6 },
+        f_without_a_match_stays = { "l f z", 0, 1 },
+        f_without_a_match_returns_to_normal_mode = { "f z j", 1, 0 },
+        escape_cancels_the_find = { "f Escape j", 1, 0 },
+    )]
+    fn find_char_keys_move_on_the_line(keys: &str, line: usize, column: usize) {
+        let text = "one, two, Two\nthree\n";
+        let diff = SideBySide::new([Buffer::new(text), Buffer::new(text)]);
+        let mut harness = Harness::new_ui_state(show_view, TextView::new(diff, Vec::new()));
+        harness.run();
+        press(&mut harness, keys);
+        let cursor = harness.state().cursor_position();
+        assert_eq!(cursor, Some((1, Position { line, column })));
     }
 
     #[test]

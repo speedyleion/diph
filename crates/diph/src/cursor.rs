@@ -2,6 +2,8 @@
 
 use diph_core::{Buffer, Position};
 
+use crate::keymap::FindChar;
+use crate::search::Direction;
 use crate::word::{find_word_backward, find_word_end, find_word_forward};
 
 /// A cursor on a character of a buffer, which each call names. It keeps
@@ -112,6 +114,14 @@ impl Cursor {
         self.set(buffer, dest);
     }
 
+    /// Moves to where `find` finds the `count`th `target` on the line, or
+    /// stays when the line has fewer.
+    pub fn find_char(&mut self, buffer: &Buffer, find: FindChar, target: char, count: usize) {
+        if let Some(dest) = find_char(buffer, self.position(buffer), find, target, count) {
+            self.set(buffer, dest);
+        }
+    }
+
     /// The last column the cursor can take on its line in `buffer`.
     fn last_column(&self, buffer: &Buffer) -> usize {
         let chars = buffer
@@ -124,6 +134,36 @@ impl Cursor {
             chars.saturating_sub(1)
         }
     }
+}
+
+/// Where `find` stops at the `count`th `target` after or before `pos` on
+/// its line in `buffer`. None when the line has fewer than `count` of them
+/// in that direction.
+pub fn find_char(
+    buffer: &Buffer,
+    pos: Position,
+    find: FindChar,
+    target: char,
+    count: usize,
+) -> Option<Position> {
+    let line = buffer.lines().get(pos.line)?;
+    let columns: Vec<usize> = (line.chars().enumerate())
+        .filter(|&(_, c)| c == target)
+        .map(|(column, _)| column)
+        .collect();
+    let nth = count.checked_sub(1)?;
+    let (column, till_step) = match find.direction {
+        Direction::Forward => (columns.iter().filter(|&&c| c > pos.column).nth(nth)?, -1),
+        Direction::Backward => (
+            columns.iter().rev().filter(|&&c| c < pos.column).nth(nth)?,
+            1,
+        ),
+    };
+    let column = match find.till {
+        true => column.saturating_add_signed(till_step),
+        false => *column,
+    };
+    Some(Position { column, ..pos })
 }
 
 #[cfg(test)]
@@ -268,5 +308,43 @@ mod tests {
         let (mut cursor, buffer) = cursor_at(text, start);
         cursor.move_word_end(&buffer, count);
         assert_eq!(cursor.position(&buffer), expected);
+    }
+
+    #[yare::parameterized(
+        f_moves_onto_the_next_match = { Direction::Forward, false, 1, 1, Some(3) },
+        f_with_a_count_skips_matches = { Direction::Forward, false, 1, 2, Some(5) },
+        f_past_the_last_match_finds_none = { Direction::Forward, false, 1, 4, None },
+        f_skips_the_match_under_the_cursor = { Direction::Forward, false, 3, 1, Some(5) },
+        t_stops_before_the_match = { Direction::Forward, true, 1, 1, Some(2) },
+        t_before_an_adjacent_match_stays = { Direction::Forward, true, 2, 1, Some(2) },
+        shift_f_moves_onto_the_previous_match = { Direction::Backward, false, 5, 1, Some(3) },
+        shift_f_with_a_count_skips_matches = { Direction::Backward, false, 5, 2, Some(0) },
+        shift_f_from_the_first_column_finds_none = { Direction::Backward, false, 0, 1, None },
+        shift_t_stops_after_the_match = { Direction::Backward, true, 5, 1, Some(4) },
+        a_count_of_zero_finds_none = { Direction::Forward, false, 1, 0, None },
+        columns_count_characters = { Direction::Forward, false, 0, 3, Some(7) },
+    )]
+    fn find_char_on_the_line(
+        direction: Direction,
+        till: bool,
+        column: usize,
+        count: usize,
+        found: Option<usize>,
+    ) {
+        let buffer = Buffer::new("éa.éxé.é\nxé\n");
+        let find = FindChar { direction, till };
+        let pos = Position { line: 0, column };
+        let found_column = find_char(&buffer, pos, find, 'é', count).map(|p| p.column);
+        assert_eq!(found_column, found);
+    }
+
+    #[test]
+    fn find_char_in_a_buffer_without_lines_finds_none() {
+        let find = FindChar {
+            direction: Direction::Forward,
+            till: false,
+        };
+        let pos = Position { line: 0, column: 0 };
+        assert_eq!(find_char(&Buffer::new(""), pos, find, 'a', 1), None);
     }
 }

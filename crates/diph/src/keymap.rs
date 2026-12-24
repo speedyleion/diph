@@ -65,6 +65,10 @@ pub(crate) enum Action {
     WordForward,
     WordBackward,
     WordEnd,
+    /// Waits for a typed character to find on the cursor's line.
+    StartFindChar(FindChar),
+    /// Stops waiting for a character to find.
+    CancelFindChar,
     LeftSide,
     RightSide,
     Close,
@@ -150,6 +154,16 @@ pub(crate) enum Motion {
     WordEnd,
 }
 
+/// A search for a character on the cursor's line, as in vim's `f`, `F`,
+/// `t`, and `T`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FindChar {
+    pub direction: Direction,
+    /// Whether the cursor stops on the character before the match, instead
+    /// of on the match.
+    pub till: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TextObject {
     InnerWord,
@@ -191,6 +205,7 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
     let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
     let shift = |key| KeyboardShortcut::new(Modifiers::SHIFT, key);
     let ctrl = |key| KeyboardShortcut::new(Modifiers::CTRL, key);
+    let find = |direction, till| Action::StartFindChar(FindChar { direction, till });
     let mark_bindings = ('a'..='z').flat_map(|c| {
         let set = (vec![key(Key::M), key(letter_key(c))], Action::SetMark(c));
         let go_to = (
@@ -232,6 +247,10 @@ pub(crate) fn normal_keymap() -> Keymap<Action> {
             (vec![key(Key::W)], Action::WordForward),
             (vec![key(Key::B)], Action::WordBackward),
             (vec![key(Key::E)], Action::WordEnd),
+            (vec![key(Key::F)], find(Direction::Forward, false)),
+            (vec![shift(Key::F)], find(Direction::Backward, false)),
+            (vec![key(Key::T)], find(Direction::Forward, true)),
+            (vec![shift(Key::T)], find(Direction::Backward, true)),
             (vec![ctrl(Key::W), key(Key::H)], Action::LeftSide),
             (vec![ctrl(Key::W), ctrl(Key::H)], Action::LeftSide),
             (vec![ctrl(Key::W), key(Key::L)], Action::RightSide),
@@ -400,6 +419,11 @@ pub(crate) fn review_comment_keymap() -> Keymap<Action> {
         (vec![key(Key::Enter)], Action::SaveReviewComment),
         (vec![key(Key::Escape)], Action::DiscardReviewComment),
     ])
+}
+
+pub(crate) fn find_char_keymap() -> Keymap<Action> {
+    let key = |key| KeyboardShortcut::new(Modifiers::NONE, key);
+    Keymap::new([(vec![key(Key::Escape)], Action::CancelFindChar)])
 }
 
 pub(crate) fn search_keymap() -> Keymap<Action> {
