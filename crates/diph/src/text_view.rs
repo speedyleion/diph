@@ -4778,6 +4778,7 @@ mod tests {
         comma_reverses_f = { "f o ; ,", 0, 7 },
         semicolon_repeats_shift_f_backward = { "$ F o ;", 0, 0 },
         semicolon_after_t_skips_the_adjacent_match = { "t o ;", 0, 11 },
+        semicolon_after_shift_t_skips_the_adjacent_match = { "$ T o ;", 0, 1 },
         a_count_before_semicolon_skips_matches = { "f o , 2 ;", 0, 12 },
         semicolon_without_a_find_stays = { "l ;", 0, 1 },
     )]
