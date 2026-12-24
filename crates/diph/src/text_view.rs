@@ -205,6 +205,15 @@ pub struct TextView {
     search: Option<Search>,
     /// Whether the matches of the last search are highlighted.
     highlight_matches: bool,
+    /// The last find of a typed character, which `;` and `,` repeat.
+    last_find: Option<LastFind>,
+}
+
+/// A find of a typed character on the cursor's line.
+#[derive(Clone, Copy)]
+struct LastFind {
+    find: FindChar,
+    target: char,
 }
 
 impl TextView {
@@ -247,6 +256,7 @@ impl TextView {
             marks: Default::default(),
             histories: Default::default(),
             search: None,
+            last_find: None,
             highlight_matches: false,
         };
         view.reset_diff_state();
@@ -634,6 +644,8 @@ impl TextView {
                 }
             }
             Action::CancelFindChar => self.mode = Mode::Normal,
+            Action::RepeatFindChar => self.repeat_find(false, raw_count, pending),
+            Action::ReverseFindChar => self.repeat_find(true, raw_count, pending),
             Action::LeftSide => self.switch_side(0),
             Action::RightSide => self.switch_side(1),
             Action::ToggleSide => self.toggle_side(),
@@ -1034,6 +1046,45 @@ impl TextView {
         else {
             return;
         };
+        self.last_find = Some(LastFind { find, target });
+        self.perform_find(find, target, count, operator);
+    }
+
+    /// Repeats the last find of a typed character, in its direction or the
+    /// other one when `reverse`, moving to or applying `operator` up to the
+    /// `count`th match.
+    fn repeat_find(&mut self, reverse: bool, count: Option<usize>, operator: Option<Operator>) {
+        let (Some(last), Some((side, pos))) = (self.last_find, self.cursor_position()) else {
+            return;
+        };
+        let direction = match reverse {
+            true => last.find.direction.reversed(),
+            false => last.find.direction,
+        };
+        let find = FindChar {
+            direction,
+            ..last.find
+        };
+        // As in vim, repeating `t` or `T` once skips a match next to the
+        // cursor, so the cursor moves instead of staying in front of it.
+        let buffer = &self.diff.buffers()[side];
+        let stays = find_char(buffer, pos, find, last.target, 1) == Some(pos);
+        let count = match find.till && stays && count.unwrap_or(1) == 1 {
+            true => Some(2),
+            false => count,
+        };
+        self.perform_find(find, last.target, count, operator);
+    }
+
+    /// Moves to where `find` finds the `count`th `target`, or applies
+    /// `operator` up to there.
+    fn perform_find(
+        &mut self,
+        find: FindChar,
+        target: char,
+        count: Option<usize>,
+        operator: Option<Operator>,
+    ) {
         let motion = Motion::FindChar { find, target };
         match operator {
             Some(operator) => self.apply_operator(operator, Target::Motion(motion), count),
@@ -4542,6 +4593,7 @@ mod tests {
         a_count_after_d_skips_matches_to_find = { "one, two, three\n", "d 2 f ,", " three\n", Position { line: 0, column: 0 } },
         df_without_a_match_deletes_nothing = { "one, two\n", "l d f z", "one, two\n", Position { line: 0, column: 1 } },
         escape_after_df_deletes_nothing = { "one, two\n", "d f Escape", "one, two\n", Position { line: 0, column: 0 } },
+        d_semicolon_deletes_through_the_repeated_find = { "one, two, three\n", "f , d ;", "one three\n", Position { line: 0, column: 3 } },
     )]
     fn delete_operator_updates_buffer_and_cursor(
         initial: &str,
@@ -4722,6 +4774,12 @@ mod tests {
         f_without_a_match_stays = { "l f z", 0, 1 },
         f_without_a_match_returns_to_normal_mode = { "f z j", 1, 0 },
         escape_cancels_the_find = { "f Escape j", 1, 0 },
+        semicolon_repeats_f = { "f o ;", 0, 12 },
+        comma_reverses_f = { "f o ; ,", 0, 7 },
+        semicolon_repeats_shift_f_backward = { "$ F o ;", 0, 0 },
+        semicolon_after_t_skips_the_adjacent_match = { "t o ;", 0, 11 },
+        a_count_before_semicolon_skips_matches = { "f o , 2 ;", 0, 12 },
+        semicolon_without_a_find_stays = { "l ;", 0, 1 },
     )]
     fn find_char_keys_move_on_the_line(keys: &str, line: usize, column: usize) {
         let text = "one, two, Two\nthree\n";
