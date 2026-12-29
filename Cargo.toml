@@ -26,7 +26,7 @@ tempfile = "3"
 two-face = "0.5"
 winit = "0.30"
 yare = "3"
-egui_kittest = "0.37"
+egui_kittest = "0.38"
 
 # Smaller release binaries. Not opt-level = 'z': egui lays out the whole
 # UI on every frame it draws, so speed matters more than the last few MB.
