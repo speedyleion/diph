@@ -13,7 +13,7 @@ repository = "https://github.com/speedyleion/diph"
 anyhow = "1"
 clap = "4"
 diph-core = { path = "crates/diph-core" }
-eframe = "0.37"
+eframe = "0.38"
 insta = "1"
 itertools = "0.15"
 muda = { version = "0.21", default-features = false }
